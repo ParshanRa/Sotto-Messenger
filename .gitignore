@@ -61,5 +61,6 @@ dist/
 *.pem
 *.key
 keystore.properties
+key.properties
 vault.pc3
 *.bak
