@@ -1,0 +1,40 @@
+# Build caches & outputs
+.build_cache/
+.tmp/
+dist/
+*.exe
+*.apk
+*.aab
+*.dll
+*.pdb
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# Keystores, secrets & local user vaults
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+vault.pc3
+*.bak
+*.log
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vs/
+.vscode/
+
+# Proprietary native RamzNegar module (never commit)
+android/app/src/main/jniLibs/
+windows/native_rn/
+
