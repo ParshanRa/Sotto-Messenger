@@ -323,9 +323,10 @@ class Pc4Engine {
     int kind,
     Uint8List plaintext, {
     bool forcePqRekey = false,
+    bool forceCompact = false,
   }) {
     if (state == null || !state.hasPeerPqEk) {
-      return Pc3Engine.sealForPeer(me, peerPub, kind, plaintext);
+      return Pc3Engine.sealForPeer(me, peerPub, kind, plaintext, forceCompact: forceCompact);
     }
 
     me.ensurePqKeys();
@@ -440,7 +441,7 @@ class Pc4Engine {
     final aad = CryptoPrimitives.concat([_adPc4Env, header]);
     final ct = AesGcm.seal(msgKey, nonce, plaintext, aad);
     final env = CryptoPrimitives.concat([header, ct]);
-    return WireCodec.dress(env);
+    return WireCodec.dress(env, forceCompact: forceCompact || kind == 3 || env.length > 4500);
   }
 
   static Pc4OpenResult openFromWireSmart(

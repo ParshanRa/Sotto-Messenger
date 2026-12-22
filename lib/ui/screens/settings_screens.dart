@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../crypto/self_tests.dart';
 import '../app_controller.dart';
@@ -607,8 +610,16 @@ class AboutScreen extends StatefulWidget {
 }
 
 class _AboutScreenState extends State<AboutScreen> {
+  static const String _repoUrl = 'https://github.com/ParshanRa/Sotto-Messenger';
+  static const String _tonAddr = 'UQCRbvpLHdzU-xRklhdr8LOozGod1-9svUFxP2TRK5rElRJN';
+  static const String _currentVer = '1.0.0';
+
   List<SelfTestItem>? _results;
   bool _running = false;
+  bool _checkingUpd = false;
+  String? _updStatus;
+  bool _updErr = false;
+  String? _updDownloadUrl;
 
   Future<void> _runTests() async {
     setState(() => _running = true);
@@ -621,6 +632,92 @@ class _AboutScreenState extends State<AboutScreen> {
     });
   }
 
+  static int _cmpSemver(String a, String b) {
+    final pa = a.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final pb = b.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final n = pa.length > pb.length ? pa.length : pb.length;
+    for (var i = 0; i < n; i++) {
+      final va = i < pa.length ? pa[i] : 0;
+      final vb = i < pb.length ? pb[i] : 0;
+      if (va != vb) return va > vb ? 1 : -1;
+    }
+    return 0;
+  }
+
+  Future<void> _checkUpdates() async {
+    final ctrl = widget.ctrl;
+    setState(() {
+      _checkingUpd = true;
+      _updErr = false;
+      _updDownloadUrl = null;
+      _updStatus = ctrl.tr('در حال بررسی گیت‌هاب...', 'Checking GitHub...');
+    });
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 8);
+    try {
+      final req = await client.getUrl(
+        Uri.parse('https://api.github.com/repos/ParshanRa/Sotto-Messenger/releases/latest'),
+      );
+      req.headers.set('User-Agent', 'Sotto-Messenger/$_currentVer');
+      req.headers.set('Accept', 'application/vnd.github+json');
+      final resp = await req.close().timeout(const Duration(seconds: 10));
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode != 200) throw Exception('HTTP ${resp.statusCode}');
+      final obj = jsonDecode(body) as Map<String, dynamic>;
+      final tag = ((obj['tag_name'] as String?) ?? '').trim();
+      final clean = tag.replaceFirst(RegExp(r'^[vV]'), '');
+      final htmlUrl = (obj['html_url'] as String?) ?? '$_repoUrl/releases/latest';
+      String dlUrl = htmlUrl;
+      final assets = (obj['assets'] as List?) ?? const [];
+      for (final a in assets) {
+        if (a is Map) {
+          final name = (a['name'] as String?) ?? '';
+          final url = (a['browser_download_url'] as String?) ?? '';
+          if (Platform.isAndroid && name == 'Sotto-arm64-v8a.apk' && url.isNotEmpty) {
+            dlUrl = url;
+            break;
+          } else if (Platform.isWindows && (name == 'Sotto-windows-x64.zip' || name == 'Sotto-win-x64.exe') && url.isNotEmpty) {
+            dlUrl = url;
+            break;
+          } else if (Platform.isLinux && (name == 'Sotto-linux-x64.tar.gz' || name == 'Sotto-linux.tar.gz') && url.isNotEmpty) {
+            dlUrl = url;
+            break;
+          }
+        }
+      }
+      if (!mounted) return;
+      if (_cmpSemver(clean, _currentVer) > 0) {
+        setState(() {
+          _checkingUpd = false;
+          _updStatus = ctrl.tr('نسخهٔ جدید $tag موجود است!', 'New version $tag is available!');
+          _updDownloadUrl = dlUrl;
+        });
+      } else {
+        setState(() {
+          _checkingUpd = false;
+          _updStatus = ctrl.tr(
+            'برنامه به‌روز است (نسخهٔ $_currentVer) ✓',
+            'You are on the latest version (v$_currentVer) ✓',
+          );
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _checkingUpd = false;
+        _updErr = true;
+        _updStatus = ctrl.tr('خطا در اتصال به گیت‌هاب.', 'Could not reach GitHub.');
+      });
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  void _copy(String text, String msg) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.ctrl;
@@ -630,33 +727,179 @@ class _AboutScreenState extends State<AboutScreen> {
       backgroundColor: pal.bg,
       appBar: AppBar(
         leading: BackButton(onPressed: widget.onBack),
-        title: Text(ctrl.tr('درباره سوتو', 'About Sotto')),
+        title: Text(ctrl.tr('دربارهٔ برنامه', 'About App')),
       ),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Center(child: SottoBrandMark(pal: pal, size: 80)),
+          Center(child: SottoBrandMark(pal: pal, size: 78)),
           const SizedBox(height: 14),
           Text(
-            'Sotto Messenger 1.0.0 (Flutter)',
+            ctrl.tr('سوتو', 'Sotto Messenger'),
             textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              color: pal.text,
-            ),
+            style: TextStyle(fontSize: 21, fontWeight: FontWeight.w700, color: pal.text),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           Text(
-            'AGPL-3.0 • ML-KEM-768 + X25519 + Double Ratchet + AES-256-GCM',
+            ctrl.tr('نسخهٔ $_currentVer', 'Version $_currentVer'),
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 12.5, color: pal.muted),
           ),
+          const SizedBox(height: 12),
+          Text(
+            ctrl.tr(
+              'پیام‌رسان مستقیم، بدون سرور مرکزی و رمزنگاری‌شدهٔ سرتاسری برای ارسال امن پیام، تصویر، صدا و تماس.',
+              'Direct, serverless, end-to-end encrypted messenger for private messages, photos, voice notes, and calls.',
+            ),
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13.5, height: 1.65, color: pal.muted),
+          ),
           const SizedBox(height: 20),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: pal.accent,
-              foregroundColor: pal.onAccent,
+
+          // GitHub Repository Card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    ctrl.tr('مخزن گیت‌هاب', 'GitHub Repository'),
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: pal.text),
+                  ),
+                  const SizedBox(height: 4),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: SelectableText(
+                      _repoUrl,
+                      style: TextStyle(fontSize: 12, color: pal.accent),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: pal.accent,
+                          foregroundColor: pal.onAccent,
+                        ),
+                        onPressed: () => _copy(
+                          _repoUrl,
+                          ctrl.tr('لینک گیت‌هاب کپی شد ✓', 'GitHub link copied ✓'),
+                        ),
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                        label: Text(ctrl.tr('کپی لینک', 'Copy Link')),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // TON Donation Card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    ctrl.tr('حمایت از توسعه (شبکهٔ TON)', 'Support Development (TON Network)'),
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: pal.text),
+                  ),
+                  const SizedBox(height: 4),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: SelectableText(
+                      _tonAddr,
+                      style: TextStyle(fontSize: 11.5, color: pal.muted),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: pal.accent,
+                      foregroundColor: pal.onAccent,
+                    ),
+                    onPressed: () => _copy(
+                      _tonAddr,
+                      ctrl.tr('آدرس ولت TON کپی شد ✓', 'TON wallet address copied ✓'),
+                    ),
+                    icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                    label: Text(ctrl.tr('کپی آدرس ولت', 'Copy Wallet Address')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // In-App GitHub Updater Card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    ctrl.tr('به‌روزرسانی برنامه', 'App Updates'),
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: pal.text),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _updStatus ??
+                        ctrl.tr(
+                          'نسخهٔ فعلی: $_currentVer — بررسی مستقیم از گیت‌هاب',
+                          'Current version: $_currentVer — check directly from GitHub',
+                        ),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: _updErr ? pal.danger : pal.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _checkingUpd ? null : _checkUpdates,
+                        icon: _checkingUpd
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.refresh_rounded, size: 16),
+                        label: Text(ctrl.tr('بررسی به‌روزرسانی', 'Check for Updates')),
+                      ),
+                      if (_updDownloadUrl != null)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: pal.accent,
+                            foregroundColor: pal.onAccent,
+                          ),
+                          onPressed: () => _copy(
+                            _updDownloadUrl!,
+                            ctrl.tr('لینک دانلود کپی شد ✓', 'Download link copied ✓'),
+                          ),
+                          icon: const Icon(Icons.download_rounded, size: 16),
+                          label: Text(ctrl.tr('کپی لینک دانلود', 'Copy Download Link')),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Cryptographic Self-Tests
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 14),
             ),
             onPressed: _running ? null : _runTests,

@@ -200,7 +200,7 @@ class Pc3Engine {
     return CryptoPrimitives.hkdfSha256(dhStatic, salt, _infoRoot, 32);
   }
 
-  static String sealForPeer(Identity me, Uint8List peerPub, int kind, Uint8List plaintext) {
+  static String sealForPeer(Identity me, Uint8List peerPub, int kind, Uint8List plaintext, {bool forceCompact = false}) {
     final rootKey = _deriveRootKey(me.privKey, me.pubKey, peerPub);
     final (ephPriv, ephPub) = X25519.generateKeyPair();
     final dhEph = X25519.sharedSecret(ephPriv, peerPub);
@@ -221,7 +221,7 @@ class Pc3Engine {
     env.setRange(34, 66, ephPub);
     env.setRange(66, 78, nonce);
     env.setRange(78, env.length, ct);
-    return WireCodec.dress(env);
+    return WireCodec.dress(env, forceCompact: forceCompact || kind == 3 || env.length > 4500);
   }
 
   static OpenedEnvelope? openFromWire(Identity me, String wireText) {

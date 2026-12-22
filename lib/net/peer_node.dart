@@ -1234,6 +1234,8 @@ class PeerNode {
 
   /* ==================== CRYPTO DISPATCH ==================== */
 
+  final Set<String> _compactPeers = <String>{};
+
   String _sealSmart(
     Uint8List peerPub,
     int kind,
@@ -1250,6 +1252,7 @@ class PeerNode {
       kind,
       plaintext,
       forcePqRekey: forcePqRekey,
+      forceCompact: _compactPeers.contains(pid),
     );
     if (st != null && st.hasPeerPqEk) store.save();
     return wire;
@@ -1280,6 +1283,13 @@ class PeerNode {
       if (store.checkAndRecordPc3Hash(h)) return null;
     }
     final sid = Pc3Engine.toHex(res.senderPub);
+    if (res.kind != 3) {
+      if (opaqueWireText.trimLeft().startsWith('~L4:')) {
+        _compactPeers.add(sid);
+      } else {
+        _compactPeers.remove(sid);
+      }
+    }
     final stCheck = store.findContact(sid);
     final ptStr = utf8.decode(res.plaintext, allowMalformed: true);
     if (!res.usedPc4 && stCheck != null && stCheck.pc4.peerConfirmedPc4) {

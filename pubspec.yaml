@@ -1,7 +1,7 @@
 name: sotto
 description: "Sotto Messenger — Zero-Server, Post-Quantum, Multi-Path P2P Messenger (Flutter)"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.0+10
 
 environment:
   sdk: ^3.14.0
