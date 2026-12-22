@@ -98,8 +98,38 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Maven Central mirror fallback (avoid HTTP 429 rate-limits)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          def rewriteRepo = { repo ->
+              if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                  def u = repo.url.toString()
+                  if (u.startsWith('https://repo.maven.apache.org/maven2') || u.startsWith('https://repo1.maven.org/maven2')) {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2')
+                  }
+              }
+          }
+          settingsEvaluated { s ->
+              s.pluginManagement.repositories.all(rewriteRepo)
+              s.dependencyResolutionManagement.repositories.all(rewriteRepo)
+          }
+          allprojects {
+              buildscript.repositories.all(rewriteRepo)
+              repositories.all(rewriteRepo)
+          }
+          EOF
+
       - name: Build split-per-ABI release APKs
-        run: flutter build apk --release --split-per-abi
+        run: |
+          for i in 1 2 3; do
+            flutter build apk --release --split-per-abi && break
+            echo "Retry $i/3 after transient Maven/Gradle error..."
+            sleep 15
+          done
 
       - name: Build universal release APK
         run: flutter build apk --release
