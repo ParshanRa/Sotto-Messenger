@@ -3,8 +3,8 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $and = "$root\android"
 $cache = "$root\.build_cache"
 $jbr = 'C:\Program Files\Android\Android Studio\jbr'
-$sdk = 'C:\Users\kasra\AppData\Local\Android\Sdk'
-$gradle = 'C:\Users\kasra\.gradle\wrapper\dists\gradle-8.14.3-all\10utluxaxniiv4wxiphsi49nj\gradle-8.14.3\bin\gradle.bat'
+$sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+$gradle = Join-Path $env:USERPROFILE '.gradle\wrapper\dists\gradle-8.14.3-all\10utluxaxniiv4wxiphsi49nj\gradle-8.14.3\bin\gradle.bat'
 $bt = "$sdk\build-tools\36.0.0"
 
 New-Item -ItemType Directory -Force -Path "$cache\gradle_home", "$cache\tmp", "$root\dist" | Out-Null

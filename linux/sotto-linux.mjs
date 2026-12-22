@@ -396,24 +396,58 @@ function encodeSotBridge(host, port, peerTagHex, otHex, pub32) {
   return formatSotId(Buffer.concat([body, Buffer.from([crc8(body, body.length)])]));
 }
 
+function encodeSotUniversal(pub32, directHost, port, otHex) {
+  if (!pub32 || pub32.length !== 32) return null;
+  let flags = 0x0F;
+  let ipB = null;
+  if (directHost) {
+    const clean = String(directHost).trim().replace(/^\[|\]$/g, '');
+    const octs = clean.split('.').map(Number);
+    if (octs.length === 4 && !octs.some(x => Number.isNaN(x) || x < 0 || x > 255)) {
+      ipB = Buffer.from(octs);
+      flags |= 0x10;
+    }
+  }
+  const pPort = port > 0 ? port : DEFAULT_PORT;
+  const otB = otHex && otHex.length === 32 ? Buffer.from(otHex, 'hex') : null;
+  if (otB) flags |= 0x20;
+  const parts = [Buffer.from([flags]), pub32];
+  if (ipB) parts.push(ipB, Buffer.from([(pPort >> 8) & 0xFF, pPort & 0xFF]));
+  if (otB) parts.push(otB);
+  const body = Buffer.concat(parts);
+  return formatSotId(Buffer.concat([body, Buffer.from([crc8(body, body.length)])]));
+}
+
 function decodeSotId(input) {
-  let s = String(input || '').trim().toUpperCase();
-  if (s.startsWith('SOT-') || s.startsWith('OBS-')) s = s.slice(4);
-  else if (s.startsWith('SOT') || s.startsWith('OBS')) s = s.slice(3);
+  let s = String(input || '').trim();
+  if (/^sotto:\/\//i.test(s)) s = s.slice(8).trim();
+  else if (/^obsidian:\/\//i.test(s)) s = s.slice(11).trim();
+  const up = s.toUpperCase();
+  if (up.startsWith('SOT-') || up.startsWith('OBS-')) s = up.slice(4);
+  else if (up.startsWith('SOT') || up.startsWith('OBS')) s = up.slice(3);
   else return null;
   const pkt = b32Dec(s);
   if (!pkt || pkt.length < 6) return null;
   if (crc8(pkt, pkt.length - 1) !== pkt[pkt.length - 1]) return null;
   const flags = pkt[0];
   const type = flags & 0x0F;
-  const hasPort = (flags & 0x10) !== 0;
+  const hasFlag10 = (flags & 0x10) !== 0;
   const hasOt = (flags & 0x20) !== 0;
+  const hasV6 = (flags & 0x40) !== 0;
   const hasKh = (flags & 0x80) !== 0;
   let p = 1;
-  const res = { kind: 'direct', host: '', port: DEFAULT_PORT, ot: null, peerTag: null, keyHashHex: null };
+  const res = { kind: 'direct', host: '', port: DEFAULT_PORT, ot: null, peerTag: null, pubHex: null, dhtHashHex: null, keyHashHex: null };
+  const fmtV6 = (buf) => {
+    const groups = [];
+    for (let i = 0; i < 16; i += 2) groups.push(((buf[i] << 8) | buf[i + 1]).toString(16));
+    return '[' + groups.join(':') + ']';
+  };
   if (type === 0x04) {
     res.host = `${pkt[p]}.${pkt[p + 1]}.${pkt[p + 2]}.${pkt[p + 3]}`; p += 4;
-    if (hasPort) { res.port = (pkt[p] << 8) | pkt[p + 1]; p += 2; }
+    if (hasFlag10) { res.port = (pkt[p] << 8) | pkt[p + 1]; p += 2; }
+  } else if (type === 0x06) {
+    res.host = fmtV6(pkt.subarray(p, p + 16)); p += 16;
+    if (hasFlag10) { res.port = (pkt[p] << 8) | pkt[p + 1]; p += 2; }
   } else if (type === 0x0B) {
     res.kind = 'bridge';
     res.host = `${pkt[p]}.${pkt[p + 1]}.${pkt[p + 2]}.${pkt[p + 3]}`; p += 4;
@@ -425,12 +459,215 @@ function decodeSotId(input) {
     res.host = pkt.subarray(p, p + hl).toString('ascii'); p += hl;
     res.port = (pkt[p] << 8) | pkt[p + 1]; p += 2;
     res.peerTag = pkt.subarray(p, p + 4).toString('hex'); p += 4;
+  } else if (type === 0x0D) {
+    res.kind = 'dht';
+    res.dhtHashHex = pkt.subarray(p, p + 20).toString('hex'); p += 20;
+    if (hasFlag10) {
+      res.host = `${pkt[p]}.${pkt[p + 1]}.${pkt[p + 2]}.${pkt[p + 3]}`; p += 4;
+      res.port = (pkt[p] << 8) | pkt[p + 1]; p += 2;
+    }
+  } else if (type === 0x0E) {
+    res.kind = 'dual';
+    res.host = fmtV6(pkt.subarray(p, p + 16)); p += 16;
+    res.port = (pkt[p] << 8) | pkt[p + 1]; p += 2;
+    res.dhtHashHex = pkt.subarray(p, p + 20).toString('hex'); p += 20;
+  } else if (type === 0x0F) {
+    res.kind = 'universal';
+    res.pubHex = pkt.subarray(p, p + 32).toString('hex'); p += 32;
+    if (hasFlag10) {
+      res.host = `${pkt[p]}.${pkt[p + 1]}.${pkt[p + 2]}.${pkt[p + 3]}`; p += 4;
+      res.port = (pkt[p] << 8) | pkt[p + 1]; p += 2;
+    } else if (hasV6) {
+      res.host = fmtV6(pkt.subarray(p, p + 16)); p += 16;
+      res.port = (pkt[p] << 8) | pkt[p + 1]; p += 2;
+    }
   } else {
     return null;
   }
   if (hasOt && p + 16 <= pkt.length - 1) { res.ot = pkt.subarray(p, p + 16).toString('hex'); p += 16; }
-  if (hasKh && p + 8 <= pkt.length - 1) { res.keyHashHex = pkt.subarray(p, p + 8).toString('hex'); p += 8; }
+  if (type !== 0x0F && hasKh && p + 8 <= pkt.length - 1) { res.keyHashHex = pkt.subarray(p, p + 8).toString('hex'); p += 8; }
   return res;
+}
+
+/* ==================== DECENTRALIZED BLIND RELAY (NIP-59 / BIP-340 SCHNORR) ==================== */
+
+const SECP_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2Fn;
+const SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+const SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798n;
+const SECP_GY = 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8n;
+const modS = (a, m) => ((a % m) + m) % m;
+function powS(b, e, m) { let r = 1n; b = modS(b, m); while (e > 0n) { if (e & 1n) r = (r * b) % m; e >>= 1n; b = (b * b) % m; } return r; }
+function secpAdd(P, Q) {
+  if (!P) return Q; if (!Q) return P;
+  const [x1, y1] = P, [x2, y2] = Q;
+  if (x1 === x2 && y1 !== y2) return null;
+  const lam = (x1 === x2)
+    ? modS(3n * x1 * x1 * powS(2n * y1, SECP_P - 2n, SECP_P), SECP_P)
+    : modS((y2 - y1) * powS(x2 - x1, SECP_P - 2n, SECP_P), SECP_P);
+  const x3 = modS(lam * lam - x1 - x2, SECP_P);
+  return [x3, modS(lam * (x1 - x3) - y1, SECP_P)];
+}
+function secpMul(k, pt = [SECP_GX, SECP_GY]) {
+  let r = null, a = pt;
+  for (let n = modS(k, SECP_N); n > 0n; n >>= 1n) { if (n & 1n) r = secpAdd(r, a); a = secpAdd(a, a); }
+  return r;
+}
+function bigToBe32(v) {
+  const b = Buffer.alloc(32);
+  let x = v;
+  for (let i = 31; i >= 0; i--) { b[i] = Number(x & 0xFFn); x >>= 8n; }
+  return b;
+}
+function beToBig(buf) { let v = 0n; for (const b of buf) v = (v << 8n) | BigInt(b); return v; }
+function taggedHash(tag, ...parts) {
+  const th = crypto.createHash('sha256').update(tag, 'utf8').digest();
+  const h = crypto.createHash('sha256').update(th).update(th);
+  for (const p of parts) h.update(p);
+  return h.digest();
+}
+function schnorrSignBip340(skBuf, msg32) {
+  let d0 = modS(beToBig(skBuf), SECP_N);
+  if (d0 === 0n) d0 = 1n;
+  const P = secpMul(d0);
+  const d = (P[1] & 1n) === 0n ? d0 : (SECP_N - d0);
+  const px = bigToBe32(P[0]);
+  const aux = crypto.randomBytes(32);
+  const t = Buffer.alloc(32);
+  const hAux = taggedHash('BIP0340/aux', aux);
+  const dBytes = bigToBe32(d);
+  for (let i = 0; i < 32; i++) t[i] = dBytes[i] ^ hAux[i];
+  let k0 = modS(beToBig(taggedHash('BIP0340/nonce', t, px, msg32)), SECP_N);
+  if (k0 === 0n) k0 = 1n;
+  const R = secpMul(k0);
+  const k = (R[1] & 1n) === 0n ? k0 : (SECP_N - k0);
+  const rx = bigToBe32(R[0]);
+  const e = modS(beToBig(taggedHash('BIP0340/challenge', rx, px, msg32)), SECP_N);
+  const s = modS(k + e * d, SECP_N);
+  return { pubHex: px.toString('hex'), sigHex: Buffer.concat([rx, bigToBe32(s)]).toString('hex') };
+}
+function computeBlindMailboxTag(pub32) {
+  return crypto.createHash('sha256').update('OBS-MBX-V1:', 'ascii').update(pub32).digest('hex');
+}
+function padBlindBucket(content) {
+  const buckets = [512, 1024, 2048, 4096, 8192, 16384];
+  for (const b of buckets) if (content.length <= b) return content + ' '.repeat(b - content.length);
+  return content;
+}
+function buildSignedBlindEvent(blindTagHex64, content) {
+  const sk = crypto.randomBytes(32);
+  const d0 = modS(beToBig(sk), SECP_N) || 1n;
+  const pubHex = bigToBe32(secpMul(d0)[0]).toString('hex');
+  const jitter = crypto.randomBytes(2).readUInt16BE(0) % 900;
+  const createdAt = Math.floor(Date.now() / 1000) - jitter;
+  const padded = padBlindBucket(content);
+  const tags = [['p', blindTagHex64]];
+  const ser = JSON.stringify([0, pubHex, createdAt, 1059, tags, padded]);
+  const idBuf = crypto.createHash('sha256').update(ser, 'utf8').digest();
+  const { sigHex } = schnorrSignBip340(sk, idBuf);
+  const ev = { id: idBuf.toString('hex'), pubkey: pubHex, created_at: createdAt, kind: 1059, tags, content: padded, sig: sigHex };
+  return { id: ev.id, frame: JSON.stringify(['EVENT', ev]) };
+}
+
+const DEFAULT_BLIND_RELAYS = [
+  'wss://nostr.mom',
+  'wss://nos.lol',
+  'wss://relay.primal.net',
+  'wss://relay.snort.social',
+  'wss://relay.damus.io'
+];
+
+class BlindRelayClient {
+  constructor(onContent) {
+    this.onContent = onContent;
+    this.myTag = '';
+    this.slots = new Map();
+    this.seen = new Set();
+    this.chunks = new Map();
+    this.running = false;
+  }
+  get connectedCount() {
+    let n = 0;
+    for (const s of this.slots.values()) if (s.readyState === 1) n++;
+    return n;
+  }
+  start(myPub32) {
+    if (!myPub32 || myPub32.length !== 32 || typeof WebSocket === 'undefined') return;
+    this.myTag = computeBlindMailboxTag(myPub32);
+    if (this.running) return;
+    this.running = true;
+    for (const url of DEFAULT_BLIND_RELAYS) this._connectSlot(url);
+  }
+  stop() {
+    this.running = false;
+    for (const s of this.slots.values()) { try { s.close(); } catch {} }
+    this.slots.clear();
+  }
+  _connectSlot(url) {
+    if (!this.running) return;
+    try {
+      const ws = new WebSocket(url);
+      this.slots.set(url, ws);
+      ws.addEventListener('open', () => {
+        try {
+          const since = Math.floor(Date.now() / 1000) - 86400;
+          ws.send(JSON.stringify(['REQ', 's1', { kinds: [1059], '#p': [this.myTag], since }]));
+        } catch {}
+      });
+      ws.addEventListener('message', ev => {
+        try {
+          const arr = JSON.parse(String(ev.data || ''));
+          if (!Array.isArray(arr) || arr[0] !== 'EVENT' || !arr[2]) return;
+          const e = arr[2];
+          if (!e.id || !e.content || this.seen.has(e.id)) return;
+          if (this.seen.size > 4000) this.seen.clear();
+          this.seen.add(e.id);
+          const assembled = this._reassemble(String(e.content));
+          if (assembled && this.onContent) this.onContent(assembled.trimEnd());
+        } catch {}
+      });
+      ws.addEventListener('close', () => {
+        if (this.running) setTimeout(() => this._connectSlot(url), 6000);
+      });
+      ws.addEventListener('error', () => {});
+    } catch {
+      if (this.running) setTimeout(() => this._connectSlot(url), 10000);
+    }
+  }
+  _reassemble(content) {
+    if (!content.startsWith('~C4:')) return content;
+    const m = /^~C4:([^:]+):(\d+):(\d+):([\s\S]*)$/.exec(content);
+    if (!m) return null;
+    const [, cid, idxStr, totStr, slice] = m;
+    const idx = parseInt(idxStr, 10), tot = parseInt(totStr, 10);
+    if (tot < 1 || tot > 64 || idx < 0 || idx >= tot) return null;
+    let g = this.chunks.get(cid);
+    if (!g) { g = { total: tot, parts: new Array(tot).fill(null), got: 0 }; this.chunks.set(cid, g); }
+    if (g.parts[idx] === null) { g.parts[idx] = slice; g.got++; }
+    if (g.got < g.total) return null;
+    this.chunks.delete(cid);
+    return g.parts.join('');
+  }
+  publish(targetPub32, wireText) {
+    if (!this.running || !targetPub32 || targetPub32.length !== 32 || !wireText) return false;
+    const tag = computeBlindMailboxTag(targetPub32);
+    const live = [...this.slots.values()].filter(s => s.readyState === 1);
+    if (!live.length) return false;
+    const sendOne = (txt) => {
+      const { frame } = buildSignedBlindEvent(tag, txt);
+      let sent = 0;
+      for (const ws of live) { try { ws.send(frame); sent++; } catch {} }
+      return sent > 0;
+    };
+    if (wireText.length <= 16000) return sendOne(wireText);
+    const total = Math.ceil(wireText.length / 16000);
+    if (total > 64) return false;
+    const cid = crypto.randomBytes(4).toString('hex');
+    let ok = true;
+    for (let i = 0; i < total; i++) {
+      if (!sendOne(`~C4:${cid}:${i}:${total}:${wireText.slice(i * 16000, (i + 1) * 16000)}`)) ok = false;
+    }
+    return ok;
+  }
 }
 
 /* ==================== TCP FRAMING & HELPERS ==================== */
@@ -502,6 +739,7 @@ class SottoLinuxNode {
     this.bridgeConnected = false;
     this.tcpServer = null;
     this.radarSock = null;
+    this.relay = new BlindRelayClient(txt => this._handleBlindContent(txt));
   }
 
   _loadOrCreateKey() {
@@ -673,14 +911,17 @@ class SottoLinuxNode {
     return { name: this.state.me.name, pub: Buffer.from(this.state.me.pubHex, 'hex'), priv: Buffer.from(this.state.me.privHex, 'hex') };
   }
 
-  createInvite() {
+  createInvite(oneTime = false, lanOnly = false) {
     if (!this.meObj) return '';
-    const ot = crypto.randomBytes(16).toString('hex');
-    this.activeTokens.set(ot, Date.now() + 24 * 3600 * 1000);
+    const ot = oneTime ? crypto.randomBytes(16).toString('hex') : null;
+    if (ot) this.activeTokens.set(ot, Date.now() + 24 * 3600 * 1000);
+    if (lanOnly) {
+      return encodeSotDirect(getLocalLanIp(), this.listenPort, ot || crypto.randomBytes(16).toString('hex'), this.meObj.pub);
+    }
     if (this.state.prefs.bridgeHost) {
       return encodeSotBridge(this.state.prefs.bridgeHost, this.state.prefs.bridgePort || DEFAULT_BRIDGE_PORT, this.state.me.pubHex.slice(0, 8), ot, this.meObj.pub);
     }
-    return encodeSotDirect(getLocalLanIp(), this.listenPort, ot, this.meObj.pub);
+    return encodeSotUniversal(this.meObj.pub, getLocalLanIp(), this.listenPort, ot);
   }
 
   upsertContact(pubHex, name, port, eps) {
@@ -721,27 +962,28 @@ class SottoLinuxNode {
     }
   }
 
-  start() {
+  start(enableRelay = true) {
     return new Promise((resolve) => {
       this.tcpServer = net.createServer(sock => { sock.on('error', () => {}); this._handleIncomingSocket(sock); });
-      this.tcpServer.on('error', () => {
-        this.tcpServer.listen(0, '0.0.0.0', () => {
-          this.listenPort = this.tcpServer.address().port;
-          this._startRadar();
-          resolve(this.listenPort);
-        });
-      });
-      this.tcpServer.listen(this.listenPort, '0.0.0.0', () => {
+      const onListen = () => {
         this.listenPort = this.tcpServer.address().port;
         this._startRadar();
         if (this.state.prefs.bridgeHost) this.connectBridge();
+        if (enableRelay && this.meObj && this.state.prefs.blindRelaysEnabled !== false) {
+          this.relay.start(this.meObj.pub);
+        }
         resolve(this.listenPort);
+      };
+      this.tcpServer.on('error', () => {
+        this.tcpServer.listen(0, '0.0.0.0', onListen);
       });
+      this.tcpServer.listen(this.listenPort, '0.0.0.0', onListen);
     });
   }
 
   stop() {
     try { clearInterval(this._radarTimer); } catch {}
+    try { this.relay?.stop(); } catch {}
     try { this.tcpServer?.close(); } catch {}
     try { this.radarSock?.close(); } catch {}
     try { this.bridgeSock?.destroy(); } catch {}
@@ -872,11 +1114,35 @@ class SottoLinuxNode {
     }
   }
 
+  _handleBlindContent(text) {
+    if (!this.meObj || !text) return;
+    const trimmed = String(text).trim();
+    // Try signed Contact Card (handshake over Blind Relay)
+    try {
+      const card = importContactCard(trimmed);
+      if (card && card.pubHex && card.pubHex !== this.state.me.pubHex) {
+        const existed = this.state.contacts.some(x => x.id === card.pubHex);
+        this.upsertContact(card.pubHex, card.displayName, card.port || DEFAULT_PORT, card.endpoints || []);
+        if (!existed) {
+          const myCard = exportContactCard(this.meObj, this.listenPort, [getLocalLanIp()]);
+          this.relay.publish(card.pub, myCard);
+        }
+        return;
+      }
+    } catch {}
+    // Otherwise treat as PC3 encrypted message/control envelope
+    this._handleWireMessage(trimmed, 'relay', null);
+  }
+
   async connectByAddress(rawInput) {
     if (!this.meObj) throw new Error('Identity not initialized');
     const clean = String(rawInput || '').trim();
     if (!clean) throw new Error('Empty invite or address');
+    const looksLikeSot = /^(sotto:\/\/|obsidian:\/\/)?(SOT|OBS)-?/i.test(clean);
     const dec = decodeSotId(clean);
+    if (looksLikeSot && !dec) {
+      throw new Error('شناسهٔ دعوت نامعتبر است / Invalid invite ID');
+    }
     if (dec && dec.kind === 'bridge') {
       this.state.prefs.bridgeHost = dec.host;
       this.state.prefs.bridgePort = dec.port;
@@ -884,9 +1150,50 @@ class SottoLinuxNode {
       this.connectBridge();
       throw new Error('Bridge configured; waiting for peer handshake via Bridge');
     }
+    if (dec && dec.kind === 'universal' && dec.pubHex) {
+      if (dec.pubHex === this.state.me.pubHex) throw new Error('Cannot add yourself');
+      const peerPub = Buffer.from(dec.pubHex, 'hex');
+      const myCard = exportContactCard(this.meObj, this.listenPort, [getLocalLanIp()]);
+      const hs = dec.ot ? `OT:${dec.ot}\n${myCard}` : myCard;
+      // 1) Try direct TCP if IP hint is embedded (fast 2s timeout)
+      if (dec.host) {
+        try {
+          const directC = await new Promise((resolve, reject) => {
+            const sock = net.createConnection({ host: dec.host.replace(/^\[|\]$/g, ''), port: dec.port || DEFAULT_PORT });
+            const timer = setTimeout(() => { sock.destroy(); reject(new Error('timeout')); }, 2000);
+            sock.on('error', err => { clearTimeout(timer); reject(err); });
+            sock.on('connect', () => writeFrame(sock, FRAME_HANDSHAKE, Buffer.from(hs, 'utf8')));
+            attachFrameReader(sock, (kind, payload) => {
+              if (kind === FRAME_HANDSHAKE) {
+                clearTimeout(timer);
+                try {
+                  const card = importContactCard(payload.toString('utf8'));
+                  if (card.pubHex !== dec.pubHex) { sock.destroy(); reject(new Error('Key mismatch')); return; }
+                  const c = this.upsertContact(card.pubHex, card.displayName, card.port || dec.port, [dec.host]);
+                  this.peers.set(card.pubHex, sock);
+                  resolve(c);
+                } catch (e) { sock.destroy(); reject(e); }
+              } else if (kind === FRAME_PERSIAN) {
+                this._handleWireMessage(payload.toString('utf8'), dec.host, sock);
+              }
+            });
+          });
+          if (directC) return directC;
+        } catch {}
+      }
+      // 2) Universal Internet path via Decentralized Blind Relays (zero-server WSS)
+      const c = this.upsertContact(dec.pubHex, '', dec.port || DEFAULT_PORT, dec.host ? [dec.host] : []);
+      if (this.relay && this.relay.running) {
+        this.relay.publish(peerPub, hs);
+      }
+      return c;
+    }
+    if (dec && (dec.kind === 'dht' || dec.kind === 'dual')) {
+      throw new Error('DHT-only invite requires an internet Universal SOT-ID (0x0F) or LAN ID');
+    }
     let host = '', port = DEFAULT_PORT, ot = null, keyHashHex = null;
     if (dec && dec.kind === 'direct') {
-      host = dec.host; port = dec.port; ot = dec.ot; keyHashHex = dec.keyHashHex;
+      host = dec.host.replace(/^\[|\]$/g, ''); port = dec.port; ot = dec.ot; keyHashHex = dec.keyHashHex;
     } else {
       const idx = clean.lastIndexOf(':');
       host = idx > 0 ? clean.slice(0, idx) : clean;
@@ -985,6 +1292,9 @@ class SottoLinuxNode {
       writeFrame(this.bridgeSock, FRAME_BRIDGE_ROUTE, Buffer.from(JSON.stringify({ to: contact.id, wire: wireText }), 'utf8'));
       return true;
     }
+    if (this.relay && this.relay.running && contact.pubHex && contact.pubHex.length === 64) {
+      if (this.relay.publish(Buffer.from(contact.pubHex, 'hex'), wireText)) return true;
+    }
     return false;
   }
 
@@ -1063,13 +1373,18 @@ async function runSelfTest() {
   const sid = encodeSotDirect('192.168.1.25', 48291, ot, a.pub);
   const dsid = decodeSotId(sid);
   check('SOT-ID Direct encode/decode + CRC8 + KeyHash', dsid && dsid.host === '192.168.1.25' && dsid.ot === ot && dsid.keyHashHex === computeKeyHash8(a.pub).toString('hex'));
+  const usid = encodeSotUniversal(a.pub, '192.168.1.50', 48291, ot);
+  const dusid = decodeSotId(usid);
+  const realUniversal = decodeSotId('SOT-5W6K-D9HG-SGAK-S99T-C9RD-JNPP-F0AX-NPDX-5QDP-1ZQE-06CC-4Q2Y-D0Y7-Q5P4-47G4-ENWA-1KBN-6GFA-7NYE-3TXW');
+  const blindEv = buildSignedBlindEvent(computeBlindMailboxTag(a.pub), '~L4:test');
+  check('SOT-ID Universal (0x0F) encode/decode + BlindRelay BIP-340 Schnorr event', Boolean(dusid && dusid.kind === 'universal' && dusid.pubHex === a.pub.toString('hex') && dusid.ot === ot && realUniversal && realUniversal.kind === 'universal' && realUniversal.pubHex && realUniversal.pubHex.length === 64 && blindEv.id.length === 64));
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sotto-lin-test-'));
   const n1 = new SottoLinuxNode(path.join(tmp, 'n1'), 0);
   const n2 = new SottoLinuxNode(path.join(tmp, 'n2'), 0);
   try {
-    const p1 = await n1.start();
-    await n2.start();
+    const p1 = await n1.start(false);
+    await n2.start(false);
     const otLive = crypto.randomBytes(16).toString('hex');
     n1.activeTokens.set(otLive, Date.now() + 60000);
     const inv = encodeSotDirect('127.0.0.1', p1, otLive, n1.meObj.pub);
@@ -1163,7 +1478,8 @@ if (process.argv.includes('--selftest')) {
           hasIdentity: true, unlocked: true,
           me: { name: node.state.me.name, pubHex: node.state.me.pubHex, bio: node.state.me.bio || '', avatarB64: node.state.me.avatarB64 || '' },
           prefs: { theme: node.state.prefs.theme, lang: node.state.prefs.lang, accent: node.state.prefs.accent || '#1F4D3A', bridgeHost: node.state.prefs.bridgeHost || '', bridgePort: node.state.prefs.bridgePort || DEFAULT_BRIDGE_PORT, hasLockPin: Boolean(node.state.prefs.lockPin) },
-          port: node.listenPort, bridgeConnected: node.bridgeConnected,
+          port: node.listenPort, bridgeConnected: Boolean(node.bridgeConnected || (node.relay && node.relay.connectedCount > 0)),
+          relayCount: node.relay ? node.relay.connectedCount : 0,
           contacts, messages: node.state.messages, nearby: [...node.nearby.values()]
         }));
         return;
@@ -1192,7 +1508,8 @@ if (process.argv.includes('--selftest')) {
         res.end(raw); return;
       }
       if (u.pathname === '/api/invite' && req.method === 'POST') {
-        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ invite: node.createInvite() })); return;
+        const { oneTime, lanOnly } = await readJson(req);
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ invite: node.createInvite(Boolean(oneTime), Boolean(lanOnly)) })); return;
       }
       if (u.pathname === '/api/connect' && req.method === 'POST') {
         const { address } = await readJson(req);
