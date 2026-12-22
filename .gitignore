@@ -1,4 +1,50 @@
-# Build caches & outputs
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ / VS Code
+*.iml
+*.ipr
+*.iws
+.idea/
+.vs/
+.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+.widget_preview/
+
+# Symbolication & obfuscation
+app.*.symbols
+app.*.map.json
+
+# Android build artifacts
+/android/app/debug
+/android/app/profile
+/android/app/release
+/android/local.properties
+/android/.gradle/
+
+# Legacy build caches & outputs
 .build_cache/
 .tmp/
 dist/
@@ -7,14 +53,6 @@ dist/
 *.aab
 *.dll
 *.pdb
-
-# Android / Gradle
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-android/.idea/
-*.iml
 
 # Keystores, secrets & local user vaults
 *.jks
@@ -25,16 +63,3 @@ android/.idea/
 keystore.properties
 vault.pc3
 *.bak
-*.log
-
-# OS / IDE clutter
-.DS_Store
-Thumbs.db
-desktop.ini
-.vs/
-.vscode/
-
-# Proprietary native RamzNegar module (never commit)
-android/app/src/main/jniLibs/
-windows/native_rn/
-
