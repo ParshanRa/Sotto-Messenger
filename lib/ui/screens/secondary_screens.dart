@@ -4,13 +4,18 @@ import '../../crypto/pc4_engine.dart';
 import '../app_controller.dart';
 import '../l10n.dart';
 import '../widgets/common_widgets.dart';
-import 'connect_hub_sheet.dart';
 
 class MyProfileScreen extends StatefulWidget {
   final AppController ctrl;
   final VoidCallback onBack;
+  final bool embedded;
 
-  const MyProfileScreen({super.key, required this.ctrl, required this.onBack});
+  const MyProfileScreen({
+    super.key,
+    required this.ctrl,
+    required this.onBack,
+    this.embedded = false,
+  });
 
   @override
   State<MyProfileScreen> createState() => _MyProfileScreenState();
@@ -43,101 +48,122 @@ class _MyProfileScreenState extends State<MyProfileScreen> {
     final ownWords = Pc3Engine.computeOwnWords(me.pubKey);
     final pqFp = Pc4Engine.pqKeyFingerprint(me.pqEk);
 
-    return Scaffold(
-      backgroundColor: pal.bg,
-      appBar: AppBar(
-        leading: BackButton(onPressed: widget.onBack),
-        title: Text(ctrl.tr('پروفایل من', 'My Profile')),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Center(
-            child: SottoAvatar(
-              pal: pal,
-              name: me.displayName,
-              keySeed: me.pubHex,
-              avatarB64: ctrl.store.prefs.avatarB64,
-              radius: 44,
-              isSelf: true,
-            ),
-          ),
-          const SizedBox(height: 18),
-          TextField(
-            controller: _nameCtrl,
-            decoration: InputDecoration(
-              labelText: ctrl.tr('نام نمایشی', 'Display Name'),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _bioCtrl,
-            maxLines: 2,
-            decoration: InputDecoration(
-              labelText: ctrl.tr('درباره من', 'Bio'),
-            ),
-          ),
-          const SizedBox(height: 14),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: pal.accent,
-              foregroundColor: pal.onAccent,
-            ),
-            onPressed: () {
-              ctrl.store.updateProfile(_nameCtrl.text, _bioCtrl.text, null);
-              ctrl.node.broadcastProfileUpdate();
-              ctrl.refresh();
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(ctrl.tr('پروفایل ذخیره شد', 'Profile saved'))),
-              );
-            },
-            child: Text(ctrl.tr('ذخیره تغییرات', 'Save Changes')),
-          ),
-          const SizedBox(height: 22),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    ctrl.tr('کلمات هویت من', 'Own Identity Words'),
-                    style: TextStyle(fontWeight: FontWeight.w700, color: pal.text),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: ownWords
-                        .map(
-                          (w) => Chip(
-                            label: Text(w),
-                            backgroundColor: pal.card,
-                          ),
-                        )
-                        .toList(),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'ML-KEM-768 Fingerprint: $pqFp',
-                    style: TextStyle(fontSize: 12, color: pal.muted),
-                  ),
-                  const SizedBox(height: 4),
-                  SelectableText(
-                    'X25519 Pub: ${me.pubHex}',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontFamily: 'monospace',
-                      color: pal.muted,
-                    ),
-                  ),
-                ],
+    final body = Column(
+      children: [
+        EditorialSubHeader(
+          pal: pal,
+          title: ctrl.tr('پروفایل من', 'My Profile'),
+          onBack: widget.onBack,
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Center(
+                child: SottoAvatar(
+                  pal: pal,
+                  name: me.displayName,
+                  keySeed: me.pubHex,
+                  avatarB64: ctrl.store.prefs.avatarB64,
+                  radius: 48,
+                  isSelf: true,
+                ),
               ),
-            ),
+              const SizedBox(height: 18),
+              TextField(
+                controller: _nameCtrl,
+                decoration: InputDecoration(
+                  labelText: ctrl.tr('نام نمایشی', 'Display Name'),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _bioCtrl,
+                maxLines: 2,
+                decoration: InputDecoration(
+                  labelText: ctrl.tr('دربارهٔ من (بیو)', 'Bio'),
+                  hintText: ctrl.tr('در دسترس در سوتو', 'Available on Sotto'),
+                ),
+              ),
+              const SizedBox(height: 14),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: pal.accent,
+                  foregroundColor: pal.onAccent,
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                ),
+                onPressed: () {
+                  ctrl.store.updateProfile(_nameCtrl.text, _bioCtrl.text, null);
+                  ctrl.node.broadcastProfileUpdate();
+                  ctrl.refresh();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(ctrl.tr('پروفایل ذخیره شد', 'Profile saved'))),
+                  );
+                },
+                child: Text(ctrl.tr('ذخیرهٔ تغییرات', 'Save Changes')),
+              ),
+              const SizedBox(height: 20),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(15),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        ctrl.tr('۴ کلمهٔ هویت من', 'Own Identity Words'),
+                        style: TextStyle(fontWeight: FontWeight.w700, color: pal.text),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 7,
+                        runSpacing: 7,
+                        children: ownWords
+                            .map(
+                              (w) => Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: pal.card,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: pal.border),
+                                ),
+                                child: Text(
+                                  w,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: pal.text,
+                                  ),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'ML-KEM-768 Fingerprint: $pqFp',
+                        style: TextStyle(fontSize: 11.5, color: pal.muted),
+                      ),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        'X25519: ${me.pubHex}',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontFamily: 'monospace',
+                          color: pal.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
+
+    if (widget.embedded) return Container(color: pal.side, child: body);
+    return Scaffold(backgroundColor: pal.bg, body: SafeArea(child: body));
   }
 }
 
@@ -145,12 +171,14 @@ class StarredMessagesScreen extends StatelessWidget {
   final AppController ctrl;
   final VoidCallback onBack;
   final void Function(String peerId) onOpenChat;
+  final bool embedded;
 
   const StarredMessagesScreen({
     super.key,
     required this.ctrl,
     required this.onBack,
     required this.onOpenChat,
+    this.embedded = false,
   });
 
   @override
@@ -158,42 +186,88 @@ class StarredMessagesScreen extends StatelessWidget {
     final pal = ctrl.paletteFor(context);
     final starred = ctrl.store.messages.where((m) => m.starred).toList().reversed.toList();
 
-    return Scaffold(
-      backgroundColor: pal.bg,
-      appBar: AppBar(
-        leading: BackButton(onPressed: onBack),
-        title: Text(ctrl.tr('پیام‌های ستاره‌دار', 'Starred Messages')),
-      ),
-      body: starred.isEmpty
-          ? Center(
-              child: Text(
-                ctrl.tr('پیام ستاره‌داری وجود ندارد.', 'No starred messages yet.'),
-                style: TextStyle(color: pal.muted),
-              ),
-            )
-          : ListView.separated(
-              itemCount: starred.length,
-              separatorBuilder: (_, _) => const Divider(),
-              itemBuilder: (_, i) {
-                final m = starred[i];
-                final c = ctrl.store.findContact(m.peerId);
-                return ListTile(
-                  leading: Icon(Icons.star_rounded, color: pal.accent),
-                  title: Text(c?.name ?? ''),
-                  subtitle: Text(
-                    m.body.isNotEmpty ? m.body : m.fileName,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+    final body = Column(
+      children: [
+        EditorialSubHeader(
+          pal: pal,
+          title: ctrl.tr('پیام‌های ستاره‌دار', 'Starred Messages'),
+          onBack: onBack,
+        ),
+        Expanded(
+          child: starred.isEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.star_outline_rounded, size: 36, color: pal.muted),
+                      const SizedBox(height: 10),
+                      Text(
+                        ctrl.tr('پیام ستاره‌داری وجود ندارد.', 'No starred messages yet.'),
+                        style: TextStyle(color: pal.muted, fontSize: 13.5),
+                      ),
+                    ],
                   ),
-                  trailing: Text(
-                    L10n.formatTime(m.timestamp),
-                    style: TextStyle(fontSize: 11.5, color: pal.muted),
-                  ),
-                  onTap: () => onOpenChat(m.peerId),
-                );
-              },
-            ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: starred.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final m = starred[i];
+                    final c = ctrl.store.findContact(m.peerId);
+                    final name = c != null ? L10n.contactName(c, ctrl.lang) : '';
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => onOpenChat(m.peerId),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: pal.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: pal.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(Icons.star_rounded, size: 15, color: pal.accent),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    name,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: pal.accent,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  L10n.formatTime(m.timestamp),
+                                  style: TextStyle(fontSize: 11, color: pal.muted),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              m.body.isNotEmpty ? m.body : m.fileName,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 13.5, color: pal.text),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
+
+    if (embedded) return Container(color: pal.side, child: body);
+    return Scaffold(backgroundColor: pal.bg, body: SafeArea(child: body));
   }
 }
 
@@ -201,168 +275,67 @@ class ArchivedChatsScreen extends StatelessWidget {
   final AppController ctrl;
   final VoidCallback onBack;
   final void Function(String peerId) onOpenChat;
+  final bool embedded;
 
   const ArchivedChatsScreen({
     super.key,
     required this.ctrl,
     required this.onBack,
     required this.onOpenChat,
+    this.embedded = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final pal = ctrl.paletteFor(context);
-    final archived = ctrl.store.contacts.where((c) => c.archived).toList();
+    final archived = ctrl.store.contacts.where((c) => c.archived && c.chatType == 'dm').toList();
 
-    return Scaffold(
-      backgroundColor: pal.bg,
-      appBar: AppBar(
-        leading: BackButton(onPressed: onBack),
-        title: Text(ctrl.tr('گفتگوهای بایگانی‌شده', 'Archived Chats')),
-      ),
-      body: archived.isEmpty
-          ? Center(
-              child: Text(
-                ctrl.tr('گفتگوی بایگانی‌شده‌ای نیست.', 'No archived chats.'),
-                style: TextStyle(color: pal.muted),
-              ),
-            )
-          : ListView.builder(
-              itemCount: archived.length,
-              itemBuilder: (_, i) {
-                final c = archived[i];
-                return ListTile(
-                  leading: SottoAvatar(pal: pal, name: c.name, keySeed: c.id),
-                  title: Text(c.name),
-                  trailing: IconButton(
-                    tooltip: ctrl.tr('خروج از بایگانی', 'Unarchive'),
-                    onPressed: () {
-                      ctrl.store.toggleContactArchived(c.id);
-                      ctrl.refresh();
-                    },
-                    icon: const Icon(Icons.unarchive_outlined),
+    final body = Column(
+      children: [
+        EditorialSubHeader(
+          pal: pal,
+          title: ctrl.tr('گفتگوهای بایگانی‌شده', 'Archived Chats'),
+          onBack: onBack,
+        ),
+        Expanded(
+          child: archived.isEmpty
+              ? Center(
+                  child: Text(
+                    ctrl.tr('گفتگوی بایگانی‌شده‌ای نیست.', 'No archived chats.'),
+                    style: TextStyle(color: pal.muted),
                   ),
-                  onTap: () => onOpenChat(c.id),
-                );
-              },
-            ),
-    );
-  }
-}
-
-class SelectContactScreen extends StatelessWidget {
-  final AppController ctrl;
-  final VoidCallback onBack;
-  final void Function(String peerId) onOpenChat;
-
-  const SelectContactScreen({
-    super.key,
-    required this.ctrl,
-    required this.onBack,
-    required this.onOpenChat,
-  });
-
-  void _createGroupDialog(BuildContext context, String type) {
-    final nameCtrl = TextEditingController();
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          type == 'channel'
-              ? ctrl.tr('ساخت کانال جدید', 'New Channel')
-              : ctrl.tr('ساخت گروه جدید', 'New Group'),
-        ),
-        content: TextField(
-          controller: nameCtrl,
-          autofocus: true,
-          decoration: InputDecoration(hintText: ctrl.tr('نام', 'Name')),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(ctrl.tr('لغو', 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () {
-              final g = ctrl.store.createLocalGroupOrChannel(nameCtrl.text, type);
-              ctrl.refresh();
-              Navigator.pop(ctx);
-              onOpenChat(g.id);
-            },
-            child: Text(ctrl.tr('ایجاد', 'Create')),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final pal = ctrl.paletteFor(context);
-    final contacts = ctrl.store.contacts;
-
-    return Scaffold(
-      backgroundColor: pal.bg,
-      appBar: AppBar(
-        leading: BackButton(onPressed: onBack),
-        title: Text(ctrl.tr('گفتگوی جدید', 'New Chat')),
-      ),
-      body: ListView(
-        children: [
-          ListTile(
-            leading: CircleAvatar(
-              backgroundColor: pal.accentSoft,
-              child: Icon(Icons.qr_code_2_rounded, color: pal.accent),
-            ),
-            title: Text(ctrl.tr('افزودن مخاطب با SOT-ID / QR', 'Add Contact via SOT-ID / QR')),
-            onTap: () {
-              showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (_) => ConnectHubSheet(
-                  ctrl: ctrl,
-                  onConnected: (c) {
-                    ctrl.refresh();
-                    onOpenChat(c.id);
+                )
+              : ListView.builder(
+                  itemCount: archived.length,
+                  itemBuilder: (_, i) {
+                    final c = archived[i];
+                    final name = L10n.contactName(c, ctrl.lang);
+                    return ListTile(
+                      leading: SottoAvatar(
+                        pal: pal,
+                        name: name,
+                        keySeed: c.id,
+                        avatarB64: c.avatarB64,
+                        isSelf: c.isSelf,
+                      ),
+                      title: Text(name, style: TextStyle(fontWeight: FontWeight.w600, color: pal.text)),
+                      trailing: IconButton(
+                        tooltip: ctrl.tr('خروج از بایگانی', 'Unarchive'),
+                        onPressed: () {
+                          ctrl.store.toggleContactArchived(c.id);
+                          ctrl.refresh();
+                        },
+                        icon: const Icon(Icons.unarchive_outlined),
+                      ),
+                      onTap: () => onOpenChat(c.id),
+                    );
                   },
                 ),
-              );
-            },
-          ),
-          ListTile(
-            leading: CircleAvatar(
-              backgroundColor: pal.card,
-              child: Icon(Icons.group_add_outlined, color: pal.text),
-            ),
-            title: Text(ctrl.tr('گروه جدید', 'New Group')),
-            onTap: () => _createGroupDialog(context, 'group'),
-          ),
-          ListTile(
-            leading: CircleAvatar(
-              backgroundColor: pal.card,
-              child: Icon(Icons.campaign_outlined, color: pal.text),
-            ),
-            title: Text(ctrl.tr('کانال جدید', 'New Channel')),
-            onTap: () => _createGroupDialog(context, 'channel'),
-          ),
-          const Divider(),
-          ...contacts.map(
-            (c) => ListTile(
-              leading: SottoAvatar(
-                pal: pal,
-                name: c.name,
-                keySeed: c.id,
-                isSelf: c.isSelf,
-                isGroup: c.chatType != 'dm',
-              ),
-              title: Text(c.name),
-              subtitle: c.bio.isNotEmpty ? Text(c.bio, maxLines: 1) : null,
-              onTap: () => onOpenChat(c.id),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
+
+    if (embedded) return Container(color: pal.side, child: body);
+    return Scaffold(backgroundColor: pal.bg, body: SafeArea(child: body));
   }
 }

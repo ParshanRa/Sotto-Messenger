@@ -2,62 +2,28 @@ import 'package:material_ui/material_ui.dart';
 import 'app_controller.dart';
 import 'screens/call_overlay.dart';
 import 'screens/chat_screen.dart';
+import 'screens/connect_hub_sheet.dart';
 import 'screens/contact_profile_screen.dart';
-import 'screens/home_screen.dart';
+import 'screens/editorial_views.dart';
 import 'screens/lock_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/secondary_screens.dart';
 import 'screens/settings_screens.dart';
 import 'sotto_theme.dart';
+import 'widgets/common_widgets.dart';
 
-sealed class _SottoRoute {
-  const _SottoRoute();
-}
-
-class _HomeRoute extends _SottoRoute {
-  const _HomeRoute();
-}
-
-class _ChatRoute extends _SottoRoute {
-  final String peerId;
-  const _ChatRoute(this.peerId);
-}
-
-class _ContactProfileRoute extends _SottoRoute {
-  final String peerId;
-  const _ContactProfileRoute(this.peerId);
-}
-
-class _MyProfileRoute extends _SottoRoute {
-  const _MyProfileRoute();
-}
-
-class _StarredRoute extends _SottoRoute {
-  const _StarredRoute();
-}
-
-class _ArchivedRoute extends _SottoRoute {
-  const _ArchivedRoute();
-}
-
-class _SelectContactRoute extends _SottoRoute {
-  const _SelectContactRoute();
-}
-
-class _PrivacyRoute extends _SottoRoute {
-  const _PrivacyRoute();
-}
-
-class _AppearanceRoute extends _SottoRoute {
-  const _AppearanceRoute();
-}
-
-class _NetworkRoute extends _SottoRoute {
-  const _NetworkRoute();
-}
-
-class _AboutRoute extends _SottoRoute {
-  const _AboutRoute();
+enum _SideView {
+  chats,
+  newChat,
+  calls,
+  starred,
+  archived,
+  settingsHub,
+  settingsProfile,
+  settingsNetwork,
+  settingsPrivacy,
+  settingsChats,
+  settingsAbout,
 }
 
 class SottoApp extends StatefulWidget {
@@ -70,7 +36,9 @@ class SottoApp extends StatefulWidget {
 }
 
 class _SottoAppState extends State<SottoApp> {
-  _SottoRoute _route = const _HomeRoute();
+  _SideView _sideView = _SideView.chats;
+  String? _activePeerId;
+  bool _showContactDrawer = false;
 
   @override
   void initState() {
@@ -88,7 +56,354 @@ class _SottoAppState extends State<SottoApp> {
     if (mounted) setState(() {});
   }
 
-  void _go(_SottoRoute route) => setState(() => _route = route);
+  void _openChat(String peerId) {
+    setState(() {
+      _activePeerId = peerId;
+      _showContactDrawer = false;
+    });
+  }
+
+  void _openConnectHub(BuildContext context, {int initialTab = 0}) {
+    ConnectHubSheet.show(
+      context,
+      ctrl: widget.ctrl,
+      initialTab: initialTab,
+      onConnected: (c) {
+        widget.ctrl.refresh();
+        _openChat(c.id);
+        setState(() => _sideView = _SideView.chats);
+      },
+    );
+  }
+
+  Widget _buildSidebarContent(BuildContext context, {required bool embedded}) {
+    final ctrl = widget.ctrl;
+    return switch (_sideView) {
+      _SideView.chats => ChatsPane(
+          ctrl: ctrl,
+          selectedPeerId: embedded ? _activePeerId : null,
+          onSelectChat: _openChat,
+          onOpenNewChat: () => setState(() => _sideView = _SideView.newChat),
+          onOpenConnectHub: (tab) => _openConnectHub(context, initialTab: tab),
+          onOpenStarred: () => setState(() => _sideView = _SideView.starred),
+          onOpenArchived: () => setState(() => _sideView = _SideView.archived),
+          onOpenSettings: () => setState(() => _sideView = _SideView.settingsHub),
+        ),
+      _SideView.newChat => NewChatPane(
+          ctrl: ctrl,
+          onBack: embedded ? () => setState(() => _sideView = _SideView.chats) : null,
+          onSelectChat: (pid) {
+            _openChat(pid);
+            if (embedded) setState(() => _sideView = _SideView.chats);
+          },
+          onOpenConnectHub: (tab) => _openConnectHub(context, initialTab: tab),
+        ),
+      _SideView.calls => CallsPane(
+          ctrl: ctrl,
+          onOpenConnectHub: (tab) => _openConnectHub(context, initialTab: tab),
+        ),
+      _SideView.starred => StarredMessagesScreen(
+          ctrl: ctrl,
+          embedded: embedded,
+          onBack: () => setState(() => _sideView = _SideView.chats),
+          onOpenChat: (pid) {
+            _openChat(pid);
+            if (embedded) setState(() => _sideView = _SideView.chats);
+          },
+        ),
+      _SideView.archived => ArchivedChatsScreen(
+          ctrl: ctrl,
+          embedded: embedded,
+          onBack: () => setState(() => _sideView = _SideView.chats),
+          onOpenChat: (pid) {
+            _openChat(pid);
+            if (embedded) setState(() => _sideView = _SideView.chats);
+          },
+        ),
+      _SideView.settingsHub => SettingsHubPane(
+          ctrl: ctrl,
+          onOpenProfile: () => setState(() => _sideView = _SideView.settingsProfile),
+          onOpenNetwork: () => setState(() => _sideView = _SideView.settingsNetwork),
+          onOpenPrivacy: () => setState(() => _sideView = _SideView.settingsPrivacy),
+          onOpenChats: () => setState(() => _sideView = _SideView.settingsChats),
+          onOpenStarred: () => setState(() => _sideView = _SideView.starred),
+          onOpenAbout: () => setState(() => _sideView = _SideView.settingsAbout),
+        ),
+      _SideView.settingsProfile => MyProfileScreen(
+          ctrl: ctrl,
+          embedded: embedded,
+          onBack: () => setState(() => _sideView = _SideView.settingsHub),
+        ),
+      _SideView.settingsNetwork => NetworkSettingsScreen(
+          ctrl: ctrl,
+          embedded: embedded,
+          onBack: () => setState(() => _sideView = _SideView.settingsHub),
+        ),
+      _SideView.settingsPrivacy => PrivacySettingsScreen(
+          ctrl: ctrl,
+          embedded: embedded,
+          onBack: () => setState(() => _sideView = _SideView.settingsHub),
+        ),
+      _SideView.settingsChats => AppearanceSettingsScreen(
+          ctrl: ctrl,
+          embedded: embedded,
+          onBack: () => setState(() => _sideView = _SideView.settingsHub),
+        ),
+      _SideView.settingsAbout => AboutScreen(
+          ctrl: ctrl,
+          embedded: embedded,
+          onBack: () => setState(() => _sideView = _SideView.settingsHub),
+        ),
+    };
+  }
+
+  Widget _buildDesktopShell(BuildContext context, SottoPalette pal) {
+    final ctrl = widget.ctrl;
+    final totalUnread = ctrl.store.contacts
+        .where((c) => !c.archived && c.chatType == 'dm')
+        .fold<int>(0, (s, c) => s + c.unread);
+    final nearbyCount = ctrl.node.nearbyPeers.length;
+    final me = ctrl.store.me;
+    final isSettings = _sideView == _SideView.settingsHub ||
+        _sideView == _SideView.settingsProfile ||
+        _sideView == _SideView.settingsNetwork ||
+        _sideView == _SideView.settingsPrivacy ||
+        _sideView == _SideView.settingsChats ||
+        _sideView == _SideView.settingsAbout;
+
+    return Scaffold(
+      backgroundColor: pal.bg,
+      body: Row(
+        children: [
+          // 1. 64px Editorial Nav Rail (ZERO moon button!)
+          Container(
+            width: 64,
+            decoration: BoxDecoration(
+              color: pal.rail,
+              border: BorderDirectional(end: BorderSide(color: pal.border)),
+            ),
+            child: Column(
+              children: [
+                const SizedBox(height: 12),
+                _RailIconButton(
+                  pal: pal,
+                  icon: Icons.chat_bubble_outline_rounded,
+                  activeIcon: Icons.chat_bubble_rounded,
+                  tooltip: ctrl.tr('گفتگوها', 'Chats'),
+                  active: _sideView == _SideView.chats || _sideView == _SideView.archived,
+                  badgeCount: totalUnread,
+                  onTap: () => setState(() => _sideView = _SideView.chats),
+                ),
+                const SizedBox(height: 6),
+                _RailIconButton(
+                  pal: pal,
+                  icon: Icons.call_outlined,
+                  activeIcon: Icons.call_rounded,
+                  tooltip: ctrl.tr('تماس‌ها', 'Calls'),
+                  active: _sideView == _SideView.calls,
+                  onTap: () => setState(() => _sideView = _SideView.calls),
+                ),
+                const SizedBox(height: 6),
+                _RailIconButton(
+                  pal: pal,
+                  icon: Icons.people_outline_rounded,
+                  activeIcon: Icons.people_rounded,
+                  tooltip: ctrl.tr('مخاطبین', 'Contacts'),
+                  active: _sideView == _SideView.newChat,
+                  badgeCount: nearbyCount,
+                  onTap: () => setState(() => _sideView = _SideView.newChat),
+                ),
+                const SizedBox(height: 6),
+                _RailIconButton(
+                  pal: pal,
+                  icon: Icons.star_outline_rounded,
+                  activeIcon: Icons.star_rounded,
+                  tooltip: ctrl.tr('پیام‌های ستاره‌دار', 'Starred'),
+                  active: _sideView == _SideView.starred,
+                  onTap: () => setState(() => _sideView = _SideView.starred),
+                ),
+                const Spacer(),
+                _RailIconButton(
+                  pal: pal,
+                  icon: Icons.settings_outlined,
+                  activeIcon: Icons.settings_rounded,
+                  tooltip: ctrl.tr('تنظیمات', 'Settings'),
+                  active: isSettings,
+                  onTap: () => setState(() => _sideView = _SideView.settingsHub),
+                ),
+                const SizedBox(height: 10),
+                Tooltip(
+                  message: me?.displayName ?? ctrl.tr('پروفایل من', 'My Profile'),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => setState(() => _sideView = _SideView.settingsHub),
+                    child: SottoAvatar(
+                      pal: pal,
+                      name: me?.displayName ?? 'S',
+                      keySeed: me?.pubHex ?? 'me',
+                      avatarB64: ctrl.store.prefs.avatarB64,
+                      radius: 17,
+                      isSelf: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+            ),
+          ),
+
+          // 2. 356px Multi-View Editorial Sidebar
+          Container(
+            width: 356,
+            decoration: BoxDecoration(
+              color: pal.side,
+              border: BorderDirectional(end: BorderSide(color: pal.border)),
+            ),
+            child: _buildSidebarContent(context, embedded: true),
+          ),
+
+          // 3. Main Stage (Empty Dashboard OR Embedded Chat)
+          Expanded(
+            child: _activePeerId == null
+                ? EmptyDashboardStage(
+                    ctrl: ctrl,
+                    onNewChat: () => setState(() => _sideView = _SideView.newChat),
+                    onOpenSavedNotes: () {
+                      final self = ctrl.store.contacts.where((c) => c.isSelf).firstOrNull;
+                      if (self != null) _openChat(self.id);
+                    },
+                    onOpenConnectHub: (tab) => _openConnectHub(context, initialTab: tab),
+                    onOpenCalls: () => setState(() => _sideView = _SideView.calls),
+                  )
+                : ChatScreen(
+                    ctrl: ctrl,
+                    peerId: _activePeerId!,
+                    embedded: true,
+                    onBack: () => setState(() {
+                      _activePeerId = null;
+                      _showContactDrawer = false;
+                    }),
+                    onOpenProfile: () =>
+                        setState(() => _showContactDrawer = !_showContactDrawer),
+                  ),
+          ),
+
+          // 4. Optional 365px Contact Info Drawer
+          if (_activePeerId != null && _showContactDrawer)
+            ContactProfileScreen(
+              ctrl: ctrl,
+              peerId: _activePeerId!,
+              isDrawer: true,
+              onBack: () => setState(() => _showContactDrawer = false),
+              onDeleted: () => setState(() {
+                _activePeerId = null;
+                _showContactDrawer = false;
+              }),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileShell(BuildContext context, SottoPalette pal) {
+    final ctrl = widget.ctrl;
+
+    // Full-screen Contact Profile on mobile
+    if (_activePeerId != null && _showContactDrawer) {
+      return ContactProfileScreen(
+        ctrl: ctrl,
+        peerId: _activePeerId!,
+        isDrawer: false,
+        onBack: () => setState(() => _showContactDrawer = false),
+        onDeleted: () => setState(() {
+          _activePeerId = null;
+          _showContactDrawer = false;
+        }),
+      );
+    }
+
+    // Full-screen Chat on mobile
+    if (_activePeerId != null) {
+      return ChatScreen(
+        ctrl: ctrl,
+        peerId: _activePeerId!,
+        embedded: false,
+        onBack: () => setState(() => _activePeerId = null),
+        onOpenProfile: () => setState(() => _showContactDrawer = true),
+      );
+    }
+
+    // Full-screen sub-pages (settings sub-screens, starred, archived)
+    final isTopTab = _sideView == _SideView.chats ||
+        _sideView == _SideView.calls ||
+        _sideView == _SideView.newChat ||
+        _sideView == _SideView.settingsHub;
+
+    if (!isTopTab) {
+      return _buildSidebarContent(context, embedded: false);
+    }
+
+    final totalUnread = ctrl.store.contacts
+        .where((c) => !c.archived && c.chatType == 'dm')
+        .fold<int>(0, (s, c) => s + c.unread);
+
+    return Scaffold(
+      backgroundColor: pal.side,
+      body: SafeArea(
+        bottom: false,
+        child: _buildSidebarContent(context, embedded: true),
+      ),
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          color: pal.header,
+          border: Border(top: BorderSide(color: pal.border)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: 62,
+            child: Row(
+              children: [
+                _BottomNavItem(
+                  pal: pal,
+                  icon: Icons.chat_bubble_outline_rounded,
+                  activeIcon: Icons.chat_bubble_rounded,
+                  label: ctrl.tr('گفتگوها', 'Chats'),
+                  active: _sideView == _SideView.chats,
+                  badgeCount: totalUnread,
+                  onTap: () => setState(() => _sideView = _SideView.chats),
+                ),
+                _BottomNavItem(
+                  pal: pal,
+                  icon: Icons.call_outlined,
+                  activeIcon: Icons.call_rounded,
+                  label: ctrl.tr('تماس‌ها', 'Calls'),
+                  active: _sideView == _SideView.calls,
+                  onTap: () => setState(() => _sideView = _SideView.calls),
+                ),
+                _BottomNavItem(
+                  pal: pal,
+                  icon: Icons.people_outline_rounded,
+                  activeIcon: Icons.people_rounded,
+                  label: ctrl.tr('مخاطبین', 'Contacts'),
+                  active: _sideView == _SideView.newChat,
+                  onTap: () => setState(() => _sideView = _SideView.newChat),
+                ),
+                _BottomNavItem(
+                  pal: pal,
+                  icon: Icons.settings_outlined,
+                  activeIcon: Icons.settings_rounded,
+                  label: ctrl.tr('تنظیمات', 'Settings'),
+                  active: _sideView == _SideView.settingsHub,
+                  onTap: () => setState(() => _sideView = _SideView.settingsHub),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -100,87 +415,189 @@ class _SottoAppState extends State<SottoApp> {
           MediaQuery.maybePlatformBrightnessOf(context) == Brightness.dark,
     );
 
-    Widget body;
-    if (ctrl.store.vaultKeyError != null) {
-      body = _VaultErrorScreen(ctrl: ctrl);
-    } else if (!ctrl.store.hasIdentity) {
-      body = OnboardingScreen(ctrl: ctrl);
-    } else if (ctrl.isLocked) {
-      body = LockScreen(ctrl: ctrl);
-    } else {
-      body = switch (_route) {
-        _HomeRoute() => HomeScreen(
-            ctrl: ctrl,
-            onOpenChat: (pid) => _go(_ChatRoute(pid)),
-            onOpenArchived: () => _go(const _ArchivedRoute()),
-            onOpenSelectContact: () => _go(const _SelectContactRoute()),
-            onOpenMyProfile: () => _go(const _MyProfileRoute()),
-            onOpenStarred: () => _go(const _StarredRoute()),
-            onOpenPrivacy: () => _go(const _PrivacyRoute()),
-            onOpenAppearance: () => _go(const _AppearanceRoute()),
-            onOpenNetwork: () => _go(const _NetworkRoute()),
-            onOpenAbout: () => _go(const _AboutRoute()),
-          ),
-        _ChatRoute(:final peerId) => ChatScreen(
-            ctrl: ctrl,
-            peerId: peerId,
-            onBack: () => _go(const _HomeRoute()),
-            onOpenProfile: () => _go(_ContactProfileRoute(peerId)),
-          ),
-        _ContactProfileRoute(:final peerId) => ContactProfileScreen(
-            ctrl: ctrl,
-            peerId: peerId,
-            onBack: () => _go(_ChatRoute(peerId)),
-            onDeleted: () => _go(const _HomeRoute()),
-          ),
-        _MyProfileRoute() => MyProfileScreen(
-            ctrl: ctrl,
-            onBack: () => _go(const _HomeRoute()),
-          ),
-        _StarredRoute() => StarredMessagesScreen(
-            ctrl: ctrl,
-            onBack: () => _go(const _HomeRoute()),
-            onOpenChat: (pid) => _go(_ChatRoute(pid)),
-          ),
-        _ArchivedRoute() => ArchivedChatsScreen(
-            ctrl: ctrl,
-            onBack: () => _go(const _HomeRoute()),
-            onOpenChat: (pid) => _go(_ChatRoute(pid)),
-          ),
-        _SelectContactRoute() => SelectContactScreen(
-            ctrl: ctrl,
-            onBack: () => _go(const _HomeRoute()),
-            onOpenChat: (pid) => _go(_ChatRoute(pid)),
-          ),
-        _PrivacyRoute() => PrivacySettingsScreen(
-            ctrl: ctrl,
-            onBack: () => _go(const _HomeRoute()),
-          ),
-        _AppearanceRoute() => AppearanceSettingsScreen(
-            ctrl: ctrl,
-            onBack: () => _go(const _HomeRoute()),
-          ),
-        _NetworkRoute() => NetworkSettingsScreen(
-            ctrl: ctrl,
-            onBack: () => _go(const _HomeRoute()),
-          ),
-        _AboutRoute() => AboutScreen(
-            ctrl: ctrl,
-            onBack: () => _go(const _HomeRoute()),
-          ),
-      };
-    }
-
     return MaterialApp(
       title: 'Sotto Messenger',
       debugShowCheckedModeBanner: false,
       theme: SottoThemes.buildThemeData(pal),
       home: Directionality(
         textDirection: ctrl.isRtl ? TextDirection.rtl : TextDirection.ltr,
-        child: Stack(
+        child: Builder(
+          builder: (innerCtx) {
+            Widget body;
+            if (ctrl.store.vaultKeyError != null) {
+              body = _VaultErrorScreen(ctrl: ctrl);
+            } else if (!ctrl.store.hasIdentity) {
+              body = OnboardingScreen(ctrl: ctrl);
+            } else if (ctrl.isLocked) {
+              body = LockScreen(ctrl: ctrl);
+            } else {
+              body = LayoutBuilder(
+                builder: (ctx, constraints) {
+                  if (constraints.maxWidth >= 780) {
+                    return _buildDesktopShell(ctx, pal);
+                  }
+                  return _buildMobileShell(ctx, pal);
+                },
+              );
+            }
+
+            return Stack(
+              children: [
+                body,
+                if (ctrl.callState.active) CallOverlay(ctrl: ctrl),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _RailIconButton extends StatelessWidget {
+  final SottoPalette pal;
+  final IconData icon;
+  final IconData activeIcon;
+  final String tooltip;
+  final bool active;
+  final int badgeCount;
+  final VoidCallback onTap;
+
+  const _RailIconButton({
+    required this.pal,
+    required this.icon,
+    required this.activeIcon,
+    required this.tooltip,
+    required this.active,
+    this.badgeCount = 0,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Material(
+            color: active ? pal.accentSoft : Colors.transparent,
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onTap,
+              child: SizedBox(
+                width: 42,
+                height: 42,
+                child: Icon(
+                  active ? activeIcon : icon,
+                  size: 21,
+                  color: active ? pal.accent : pal.muted,
+                ),
+              ),
+            ),
+          ),
+          if (badgeCount > 0)
+            PositionedDirectional(
+              end: 0,
+              top: 0,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: pal.accent,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  badgeCount > 99 ? '99+' : '$badgeCount',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: pal.onAccent,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BottomNavItem extends StatelessWidget {
+  final SottoPalette pal;
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
+  final bool active;
+  final int badgeCount;
+  final VoidCallback onTap;
+
+  const _BottomNavItem({
+    required this.pal,
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    required this.active,
+    this.badgeCount = 0,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            body,
-            if (ctrl.callState.active) CallOverlay(ctrl: ctrl),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: active ? pal.accentSoft : Colors.transparent,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    active ? activeIcon : icon,
+                    size: 21,
+                    color: active ? pal.accent : pal.muted,
+                  ),
+                ),
+                if (badgeCount > 0)
+                  PositionedDirectional(
+                    end: 4,
+                    top: -2,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: pal.accent,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Text(
+                        badgeCount > 99 ? '99+' : '$badgeCount',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: pal.onAccent,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? pal.accent : pal.muted,
+              ),
+            ),
           ],
         ),
       ),

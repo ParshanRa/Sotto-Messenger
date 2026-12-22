@@ -24,7 +24,7 @@ void main() {
 
     expect(ctrl.store.hasIdentity, isTrue);
     expect(find.text('Sotto'), findsOneWidget);
-    expect(find.text('Saved Notes'), findsOneWidget);
+    expect(find.text('Saved Notes'), findsAtLeastNWidgets(1));
     ctrl.dispose();
   });
 }

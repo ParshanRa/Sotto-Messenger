@@ -5,7 +5,7 @@ import '../../crypto/qr_gen.dart';
 import '../../data/models.dart';
 import '../sotto_theme.dart';
 
-/// Editorial brand mark using the bundled Sotto logos (`sotto-dark.png` / `sotto-light.png`).
+/// Editorial brand mark using the bundled official Sotto logos (`sotto-dark.png` / `sotto-light.png`).
 class SottoBrandMark extends StatelessWidget {
   final SottoPalette pal;
   final double size;
@@ -51,7 +51,6 @@ class SottoAvatar extends StatelessWidget {
   final String avatarB64;
   final double radius;
   final bool isSelf;
-  final bool isGroup;
   final bool online;
 
   const SottoAvatar({
@@ -60,9 +59,8 @@ class SottoAvatar extends StatelessWidget {
     required this.name,
     required this.keySeed,
     this.avatarB64 = '',
-    this.radius = 24,
+    this.radius = 23,
     this.isSelf = false,
-    this.isGroup = false,
     this.online = false,
   });
 
@@ -97,17 +95,7 @@ class SottoAvatar extends StatelessWidget {
         child: Icon(
           Icons.bookmark_outline_rounded,
           color: pal.onAccent,
-          size: radius * 0.95,
-        ),
-      );
-    } else if (isGroup) {
-      circle = CircleAvatar(
-        radius: radius,
-        backgroundColor: bg,
-        child: Icon(
-          Icons.group_outlined,
-          color: pal.text,
-          size: radius * 0.95,
+          size: radius * 0.92,
         ),
       );
     } else {
@@ -134,12 +122,12 @@ class SottoAvatar extends StatelessWidget {
           end: 0,
           bottom: 0,
           child: Container(
-            width: radius * 0.52,
-            height: radius * 0.52,
+            width: radius * 0.5,
+            height: radius * 0.5,
             decoration: BoxDecoration(
-              color: pal.accent,
+              color: pal.ok,
               shape: BoxShape.circle,
-              border: Border.all(color: pal.surface, width: 2),
+              border: Border.all(color: pal.side, width: 2),
             ),
           ),
         ),
@@ -187,7 +175,7 @@ class SottoQrWidget extends StatelessWidget {
   const SottoQrWidget({
     super.key,
     required this.data,
-    this.size = 220,
+    this.size = 200,
     this.foreground = const Color(0xFF171512),
     this.background = Colors.white,
   });
@@ -203,7 +191,7 @@ class SottoQrWidget extends StatelessWidget {
         height: size,
         decoration: BoxDecoration(
           color: background,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
         ),
         alignment: Alignment.center,
         child: const Text('Invite too long for QR'),
@@ -265,7 +253,7 @@ class EditorialSectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
       child: Text(
         title.toUpperCase(),
         style: TextStyle(
@@ -273,6 +261,311 @@ class EditorialSectionHeader extends StatelessWidget {
           letterSpacing: 0.9,
           fontWeight: FontWeight.w700,
           color: pal.muted,
+        ),
+      ),
+    );
+  }
+}
+
+/// 40px soft Editorial search pill matching Sotto Desktop & Android.
+class EditorialSearchPill extends StatelessWidget {
+  final SottoPalette pal;
+  final TextEditingController controller;
+  final String hint;
+  final ValueChanged<String> onChanged;
+  final bool accentBorder;
+
+  const EditorialSearchPill({
+    super.key,
+    required this.pal,
+    required this.controller,
+    required this.hint,
+    required this.onChanged,
+    this.accentBorder = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 40,
+      child: TextField(
+        controller: controller,
+        onChanged: onChanged,
+        style: TextStyle(fontSize: 13.5, color: pal.text),
+        decoration: InputDecoration(
+          hintText: hint,
+          hintStyle: TextStyle(fontSize: 13.5, color: pal.muted),
+          filled: true,
+          fillColor: accentBorder ? pal.surface : pal.card,
+          prefixIcon: Icon(Icons.search_rounded, size: 19, color: pal.muted),
+          suffixIcon: controller.text.isNotEmpty
+              ? IconButton(
+                  padding: EdgeInsets.zero,
+                  iconSize: 17,
+                  onPressed: () {
+                    controller.clear();
+                    onChanged('');
+                  },
+                  icon: Icon(Icons.close_rounded, color: pal.muted),
+                )
+              : null,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(20),
+            borderSide: BorderSide(
+              color: accentBorder ? pal.accent.withValues(alpha: 0.65) : Colors.transparent,
+              width: accentBorder ? 1.4 : 0,
+            ),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(20),
+            borderSide: BorderSide(
+              color: accentBorder ? pal.accent.withValues(alpha: 0.55) : Colors.transparent,
+              width: accentBorder ? 1.3 : 0,
+            ),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(20),
+            borderSide: BorderSide(color: pal.accent, width: 1.5),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Editorial pill filter chip (`همه`, `خوانده‌نشده`, `علاقه‌مندی‌ها`, `سنجاق‌شده`).
+class EditorialFilterChip extends StatelessWidget {
+  final SottoPalette pal;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const EditorialFilterChip({
+    super.key,
+    required this.pal,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? pal.accentSoft : Colors.transparent,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: selected ? pal.accent.withValues(alpha: 0.45) : pal.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? pal.accent : pal.muted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Clean Editorial sidebar/page sub-header (`← Title`).
+class EditorialSubHeader extends StatelessWidget {
+  final SottoPalette pal;
+  final String title;
+  final VoidCallback? onBack;
+  final Widget? trailing;
+
+  const EditorialSubHeader({
+    super.key,
+    required this.pal,
+    required this.title,
+    this.onBack,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 60,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: pal.header,
+        border: Border(bottom: BorderSide(color: pal.border)),
+      ),
+      child: Row(
+        children: [
+          if (onBack != null)
+            IconButton(
+              onPressed: onBack,
+              icon: Icon(Icons.arrow_back_rounded, color: pal.text, size: 21),
+            ),
+          if (onBack == null) const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: pal.text,
+              ),
+            ),
+          ),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// Circular accent action row (used in New Chat & Calls views).
+class EditorialCircleActionRow extends StatelessWidget {
+  final SottoPalette pal;
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final VoidCallback onTap;
+
+  const EditorialCircleActionRow({
+    super.key,
+    required this.pal,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: pal.accent,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: pal.onAccent, size: 21),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: pal.text,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: pal.muted),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Clean Settings Hub & Contact Info Drawer row.
+class EditorialNavRow extends StatelessWidget {
+  final SottoPalette pal;
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Color? iconColor;
+  final Color? titleColor;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  const EditorialNavRow({
+    super.key,
+    required this.pal,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.iconColor,
+    this.titleColor,
+    this.trailing,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: (iconColor ?? pal.muted).withValues(alpha: 0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 19, color: iconColor ?? pal.text),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: titleColor ?? pal.text,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: pal.muted),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (trailing != null)
+              trailing!
+            else if (onTap != null)
+              Icon(Icons.chevron_right_rounded, size: 18, color: pal.muted),
+          ],
         ),
       ),
     );
@@ -299,7 +592,7 @@ class KeyChangedBanner extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: pal.danger.withValues(alpha: 0.12),
+        color: pal.dangerSoft,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: pal.danger.withValues(alpha: 0.45)),
       ),
@@ -310,82 +603,26 @@ class KeyChangedBanner extends StatelessWidget {
           Expanded(
             child: Text(
               text,
-              style: TextStyle(fontSize: 12.5, color: pal.text),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: pal.text,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
-          TextButton(
-            onPressed: onVerify,
-            child: Text(
-              actionLabel,
-              style: TextStyle(color: pal.danger, fontWeight: FontWeight.w700),
+          const SizedBox(width: 8),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: pal.danger,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: Size.zero,
             ),
+            onPressed: onVerify,
+            child: Text(actionLabel, style: const TextStyle(fontSize: 12)),
           ),
         ],
       ),
-    );
-  }
-}
-
-/// Interactive scrubbable voice-note waveform widget.
-class VoiceBubbleContent extends StatefulWidget {
-  final int durationSec;
-  final Color fg;
-  final Color track;
-
-  const VoiceBubbleContent({
-    super.key,
-    required this.durationSec,
-    required this.fg,
-    required this.track,
-  });
-
-  @override
-  State<VoiceBubbleContent> createState() => _VoiceBubbleContentState();
-}
-
-class _VoiceBubbleContentState extends State<VoiceBubbleContent> {
-  bool _playing = false;
-  double _progress = 0.0;
-
-  @override
-  Widget build(BuildContext context) {
-    final secs = widget.durationSec > 0 ? widget.durationSec : 1;
-    final mins = (secs ~/ 60).toString().padLeft(1, '0');
-    final rem = (secs % 60).toString().padLeft(2, '0');
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton(
-          visualDensity: VisualDensity.compact,
-          onPressed: () => setState(() => _playing = !_playing),
-          icon: Icon(
-            _playing ? Icons.pause_circle_filled : Icons.play_circle_filled,
-            color: widget.fg,
-            size: 30,
-          ),
-        ),
-        SizedBox(
-          width: 130,
-          child: SliderTheme(
-            data: SliderThemeData(
-              activeTrackColor: widget.fg,
-              inactiveTrackColor: widget.track,
-              thumbColor: widget.fg,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-              trackHeight: 2.5,
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-            ),
-            child: Slider(
-              value: _progress,
-              onChanged: (v) => setState(() => _progress = v),
-            ),
-          ),
-        ),
-        Text(
-          '$mins:$rem',
-          style: TextStyle(fontSize: 11.5, color: widget.fg.withValues(alpha: 0.85)),
-        ),
-      ],
     );
   }
 }

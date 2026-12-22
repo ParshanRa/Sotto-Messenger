@@ -1,3 +1,5 @@
+import '../data/models.dart';
+
 /// Bilingual English (LTR) & Persian (RTL) helper mirroring Sotto Android L10n.kt.
 class L10n {
   static String tr(String lang, String fa, String en) => lang == 'fa' ? fa : en;
@@ -9,6 +11,30 @@ class L10n {
         'sky' || 'telegram_day' => tr(lang, 'آسمانی', 'Sky'),
         _ => tr(lang, 'تیره', 'Dark'),
       };
+
+  /// Localized display name for contacts (ensures zero Persian in English mode).
+  static String contactName(ContactRecord c, String lang, {String? myName}) {
+    if (c.isSelf) {
+      if (lang == 'fa') {
+        return myName != null && myName.trim().isNotEmpty
+            ? '${myName.trim()} (شما)'
+            : 'پیام‌های من';
+      }
+      return 'Saved Notes';
+    }
+    final raw = c.name.trim();
+    if (raw.isEmpty) {
+      final shortId = c.id.length >= 6 ? c.id.substring(0, 6) : c.id;
+      return tr(lang, 'مخاطب $shortId', 'Contact $shortId');
+    }
+    if (lang == 'en' && raw.startsWith('مخاطب ')) {
+      return 'Contact ${raw.substring('مخاطب '.length)}';
+    }
+    if (lang == 'fa' && raw.startsWith('Contact ')) {
+      return 'مخاطب ${raw.substring('Contact '.length)}';
+    }
+    return raw;
+  }
 
   static String formatTime(int unixSec) {
     if (unixSec <= 0) return '';

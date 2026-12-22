@@ -1,29 +1,72 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../crypto/acoustic_chime.dart';
-import '../../crypto/sotto_id.dart';
 import '../../data/models.dart';
 import '../app_controller.dart';
+import '../sotto_theme.dart';
 import '../widgets/common_widgets.dart';
 
+/// Editorial Connect Hub — opens as a 520px Dialog on Desktop or Bottom Sheet on Mobile.
+/// Exact 3-tab pill bar: `کد QR و شناسه` | `اطراف من` | `نغمهٔ صوتی`.
 class ConnectHubSheet extends StatefulWidget {
   final AppController ctrl;
+  final int initialTab;
+  final bool asDialog;
   final void Function(ContactRecord contact) onConnected;
 
   const ConnectHubSheet({
     super.key,
     required this.ctrl,
+    this.initialTab = 0,
+    this.asDialog = false,
     required this.onConnected,
   });
+
+  static Future<void> show(
+    BuildContext context, {
+    required AppController ctrl,
+    int initialTab = 0,
+    required void Function(ContactRecord contact) onConnected,
+  }) {
+    final isDesktop = MediaQuery.sizeOf(context).width >= 780;
+    if (isDesktop) {
+      return showDialog<void>(
+        context: context,
+        builder: (_) => Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520, maxHeight: 680),
+            child: ConnectHubSheet(
+              ctrl: ctrl,
+              initialTab: initialTab,
+              asDialog: true,
+              onConnected: onConnected,
+            ),
+          ),
+        ),
+      );
+    }
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => ConnectHubSheet(
+        ctrl: ctrl,
+        initialTab: initialTab,
+        asDialog: false,
+        onConnected: onConnected,
+      ),
+    );
+  }
 
   @override
   State<ConnectHubSheet> createState() => _ConnectHubSheetState();
 }
 
-class _ConnectHubSheetState extends State<ConnectHubSheet>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabs;
+class _ConnectHubSheetState extends State<ConnectHubSheet> {
   final _addrCtrl = TextEditingController();
+  late int _tab;
   late String _myInviteId;
   late String _myCardWire;
   bool _busy = false;
@@ -33,7 +76,7 @@ class _ConnectHubSheetState extends State<ConnectHubSheet>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 4, vsync: this);
+    _tab = widget.initialTab.clamp(0, 2);
     _regenerate();
     widget.ctrl.node.triggerDiscoveryBurst();
   }
@@ -54,12 +97,12 @@ class _ConnectHubSheetState extends State<ConnectHubSheet>
 
   @override
   void dispose() {
-    _tabs.dispose();
     _addrCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _connect(String raw) async {
+    if (raw.trim().isEmpty) return;
     setState(() {
       _busy = true;
       _status = widget.ctrl.tr('در حال اتصال...', 'Connecting...');
@@ -82,7 +125,7 @@ class _ConnectHubSheetState extends State<ConnectHubSheet>
     Clipboard.setData(ClipboardData(text: value));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(widget.ctrl.tr('$label کپی شد', '$label copied')),
+        content: Text(widget.ctrl.tr('$label کپی شد ✓', '$label copied ✓')),
       ),
     );
   }
@@ -94,24 +137,30 @@ class _ConnectHubSheetState extends State<ConnectHubSheet>
     final nearby = ctrl.node.nearbyPeers;
 
     return Container(
-      height: MediaQuery.sizeOf(context).height * 0.82,
+      height: widget.asDialog ? null : MediaQuery.sizeOf(context).height * 0.86,
       decoration: BoxDecoration(
         color: pal.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        borderRadius: widget.asDialog
+            ? BorderRadius.circular(20)
+            : const BorderRadius.vertical(top: Radius.circular(22)),
+        border: Border.all(color: pal.border),
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(height: 10),
-          Container(
-            width: 38,
-            height: 4,
-            decoration: BoxDecoration(
-              color: pal.border,
-              borderRadius: BorderRadius.circular(2),
+          if (!widget.asDialog) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: pal.border,
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
-          ),
+          ],
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 12, 6),
+            padding: const EdgeInsets.fromLTRB(20, 14, 10, 10),
             child: Row(
               children: [
                 Text(
@@ -125,292 +174,337 @@ class _ConnectHubSheetState extends State<ConnectHubSheet>
                 const Spacer(),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close_rounded),
+                  icon: Icon(Icons.close_rounded, color: pal.muted),
                 ),
               ],
             ),
           ),
-          TabBar(
-            controller: _tabs,
-            labelColor: pal.accent,
-            unselectedLabelColor: pal.muted,
-            indicatorColor: pal.accent,
-            isScrollable: true,
-            tabs: [
-              Tab(text: ctrl.tr('کد من', 'My Invite')),
-              Tab(text: ctrl.tr('اتصال', 'Connect')),
-              Tab(text: ctrl.tr('رادار محلی', 'Nearby')),
-              Tab(text: ctrl.tr('نغمه صوتی', 'Sound Chime')),
-            ],
+
+          // 3-Tab Editorial Pill Bar
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: pal.card,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: pal.border),
+              ),
+              child: Row(
+                children: [
+                  _TabPill(
+                    pal: pal,
+                    label: ctrl.tr('کد QR و شناسه', 'QR & ID'),
+                    selected: _tab == 0,
+                    onTap: () => setState(() => _tab = 0),
+                  ),
+                  _TabPill(
+                    pal: pal,
+                    label: ctrl.tr('اطراف من', 'Nearby'),
+                    selected: _tab == 1,
+                    onTap: () => setState(() => _tab = 1),
+                  ),
+                  _TabPill(
+                    pal: pal,
+                    label: ctrl.tr('نغمهٔ صوتی', 'Sound Chime'),
+                    selected: _tab == 2,
+                    onTap: () => setState(() => _tab = 2),
+                  ),
+                ],
+              ),
+            ),
           ),
-          const Divider(),
-          Expanded(
-            child: TabBarView(
-              controller: _tabs,
-              children: [
-                // Tab 1: Share My One-Time Invite & QR
-                SingleChildScrollView(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    children: [
-                      SottoQrWidget(
-                        data: _myInviteId,
-                        size: 200,
-                        foreground: const Color(0xFF171512),
-                      ),
-                      const SizedBox(height: 16),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: pal.card,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: pal.border),
+          const SizedBox(height: 10),
+          Divider(color: pal.border, height: 1),
+
+          Flexible(
+            child: _tab == 0
+                ? SingleChildScrollView(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // My QR & One-Time SOT-ID
+                        Center(
+                          child: SottoQrWidget(
+                            data: _myInviteId,
+                            size: 176,
+                            foreground: const Color(0xFF171512),
+                          ),
                         ),
-                        child: SelectableText(
-                          _myInviteId,
-                          textAlign: TextAlign.center,
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: pal.card,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: pal.border),
+                          ),
+                          child: Directionality(
+                            textDirection: TextDirection.ltr,
+                            child: SelectableText(
+                              _myInviteId,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                                color: pal.text,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: pal.accent,
+                                foregroundColor: pal.onAccent,
+                              ),
+                              onPressed: () => _copy(_myInviteId, 'SOT-ID'),
+                              icon: const Icon(Icons.copy_rounded, size: 16),
+                              label: Text(ctrl.tr('کپی شناسه', 'Copy SOT-ID')),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _copy(
+                                _myCardWire,
+                                ctrl.tr('کارت تماس', 'Contact Card'),
+                              ),
+                              icon: const Icon(Icons.badge_outlined, size: 16),
+                              label: Text(ctrl.tr('کپی کارت', 'Signed Card')),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => setState(_regenerate),
+                              icon: const Icon(Icons.refresh_rounded, size: 16),
+                              label: Text(ctrl.tr('جدید', 'New')),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 18),
+                        Divider(color: pal.border),
+                        const SizedBox(height: 14),
+
+                        // Connect Input
+                        Text(
+                          ctrl.tr(
+                            'شناسهٔ مخاطب (SOT-...، کارت ~L4:... یا IP:Port):',
+                            'Peer SOT-ID, signed card (~L4:...), or IP:Port:',
+                          ),
                           style: TextStyle(
                             fontSize: 12.5,
-                            fontFamily: 'monospace',
-                            color: pal.text,
+                            fontWeight: FontWeight.w600,
+                            color: pal.muted,
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        ctrl.tr(
-                          'شناسه یک‌بارمصرف ۱۲۸ بیتی متصل به کلید عمومی (ضد MITM)',
-                          '128-bit one-time burn token bound to your public key (anti-MITM)',
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _addrCtrl,
+                          minLines: 1,
+                          maxLines: 3,
+                          decoration: InputDecoration(
+                            hintText: 'SOT-... / ~L4:... / 192.168.1.25:48291',
+                            suffixIcon: IconButton(
+                              onPressed: () async {
+                                final data = await Clipboard.getData('text/plain');
+                                if (data?.text != null) {
+                                  _addrCtrl.text = data!.text!;
+                                }
+                              },
+                              icon: const Icon(Icons.content_paste_rounded, size: 19),
+                            ),
+                          ),
                         ),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 11.5, color: pal.muted),
-                      ),
-                      const SizedBox(height: 14),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        alignment: WrapAlignment.center,
-                        children: [
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: pal.accent,
-                              foregroundColor: pal.onAccent,
-                            ),
-                            onPressed: () => _copy(_myInviteId, 'SOT-ID'),
-                            icon: const Icon(Icons.copy_rounded, size: 17),
-                            label: Text(ctrl.tr('کپی SOT-ID', 'Copy SOT-ID')),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () => _copy(
-                              _myCardWire,
-                              ctrl.tr('کارت تماس', 'Contact Card'),
-                            ),
-                            icon: const Icon(Icons.badge_outlined, size: 17),
-                            label: Text(
-                              ctrl.tr('کپی کارت امضاشده', 'Copy Signed Card'),
-                            ),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () => setState(_regenerate),
-                            icon: const Icon(Icons.refresh_rounded, size: 17),
-                            label: Text(ctrl.tr('تولید جدید', 'Regenerate')),
+                        if (_status.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            _status,
+                            style: TextStyle(fontSize: 12, color: pal.danger),
                           ),
                         ],
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Tab 2: Connect by SOT-ID / Contact Card / IP
-                SingleChildScrollView(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        ctrl.tr(
-                          'شناسه SOT-ID، کارت امضاشده (~L4:...) یا آدرس مستقیم IP:Port را وارد کنید:',
-                          'Paste a SOT-ID, signed contact card (~L4:...), or direct IP:Port address:',
-                        ),
-                        style: TextStyle(fontSize: 13, color: pal.muted),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _addrCtrl,
-                        minLines: 2,
-                        maxLines: 5,
-                        decoration: InputDecoration(
-                          hintText: 'SOT-... / ~L4:... / 192.168.1.25:48291',
-                          suffixIcon: IconButton(
-                            onPressed: () async {
-                              final data = await Clipboard.getData('text/plain');
-                              if (data?.text != null) {
-                                _addrCtrl.text = data!.text!;
-                              }
-                            },
-                            icon: const Icon(Icons.content_paste_rounded),
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: pal.accent,
+                            foregroundColor: pal.onAccent,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
                           ),
-                        ),
-                      ),
-                      if (_status.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          _status,
-                          style: TextStyle(fontSize: 12.5, color: pal.danger),
+                          onPressed: _busy ? null : () => _connect(_addrCtrl.text),
+                          icon: _busy
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.link_rounded, size: 18),
+                          label: Text(ctrl.tr('اتصال و افزودن', 'Connect & Add')),
                         ),
                       ],
-                      const SizedBox(height: 14),
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: pal.accent,
-                          foregroundColor: pal.onAccent,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                        onPressed: _busy ? null : () => _connect(_addrCtrl.text),
-                        icon: _busy
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.link_rounded),
-                        label: Text(ctrl.tr('اتصال و افزودن', 'Connect & Add')),
-                      ),
-                      const SizedBox(height: 14),
-                      if (SottoId.looksLike(_addrCtrl.text))
-                        Text(
-                          'Detected SOT-ID format',
-                          style: TextStyle(fontSize: 12, color: pal.accent),
-                        ),
-                    ],
-                  ),
-                ),
-
-                // Tab 3: Nearby Wi-Fi / LAN Radar
-                Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                      child: Row(
+                    ),
+                  )
+                : _tab == 1
+                    ? Column(
                         children: [
-                          Icon(Icons.radar_rounded, color: pal.accent, size: 20),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              ctrl.tr(
-                                'دستگاه‌های سوتو روی شبکه محلی (UDP 48292)',
-                                'Nearby Sotto devices on LAN (UDP 48292)',
-                              ),
-                              style: TextStyle(fontSize: 12.5, color: pal.muted),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+                            child: Row(
+                              children: [
+                                Icon(Icons.radar_rounded, color: pal.accent, size: 20),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    ctrl.tr(
+                                      'دستگاه‌های سوتو در همین شبکهٔ وای‌فای',
+                                      'Sotto devices on this Wi-Fi network',
+                                    ),
+                                    style: TextStyle(fontSize: 13, color: pal.muted),
+                                  ),
+                                ),
+                                IconButton(
+                                  onPressed: () {
+                                    ctrl.node.triggerDiscoveryBurst();
+                                    setState(() {});
+                                  },
+                                  icon: const Icon(Icons.refresh_rounded, size: 19),
+                                ),
+                              ],
                             ),
                           ),
-                          IconButton(
-                            onPressed: () {
-                              ctrl.node.triggerDiscoveryBurst();
-                              setState(() {});
-                            },
-                            icon: const Icon(Icons.refresh_rounded),
+                          Expanded(
+                            child: nearby.isEmpty
+                                ? Center(
+                                    child: Text(
+                                      ctrl.tr(
+                                        'در حال جستجوی دستگاه‌های نزدیک...',
+                                        'Scanning for nearby devices...',
+                                      ),
+                                      style: TextStyle(color: pal.muted),
+                                    ),
+                                  )
+                                : ListView.builder(
+                                    itemCount: nearby.length,
+                                    itemBuilder: (_, i) {
+                                      final p = nearby[i];
+                                      return ListTile(
+                                        leading: SottoAvatar(
+                                          pal: pal,
+                                          name: p.name,
+                                          keySeed: p.pubHex,
+                                          online: true,
+                                        ),
+                                        title: Text(p.name),
+                                        subtitle: Text('${p.ip}:${p.port}'),
+                                        trailing: FilledButton(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: pal.accent,
+                                            foregroundColor: pal.onAccent,
+                                          ),
+                                          onPressed: () => _connect('${p.ip}:${p.port}'),
+                                          child: Text(ctrl.tr('افزودن', 'Add')),
+                                        ),
+                                      );
+                                    },
+                                  ),
                           ),
                         ],
-                      ),
-                    ),
-                    Expanded(
-                      child: nearby.isEmpty
-                          ? Center(
-                              child: Text(
-                                ctrl.tr(
-                                  'هنوز دستگاهی در شبکه محلی شناسایی نشد.',
-                                  'No nearby Sotto peers discovered yet.',
-                                ),
-                                style: TextStyle(color: pal.muted),
+                      )
+                    : SingleChildScrollView(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          children: [
+                            Container(
+                              width: 72,
+                              height: 72,
+                              decoration: BoxDecoration(
+                                color: pal.accentSoft,
+                                shape: BoxShape.circle,
                               ),
-                            )
-                          : ListView.builder(
-                              itemCount: nearby.length,
-                              itemBuilder: (_, i) {
-                                final p = nearby[i];
-                                return ListTile(
-                                  leading: SottoAvatar(
-                                    pal: pal,
-                                    name: p.name,
-                                    keySeed: p.pubHex,
-                                    online: true,
-                                  ),
-                                  title: Text(p.name),
-                                  subtitle: Text('${p.ip}:${p.port}'),
-                                  trailing: FilledButton(
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: pal.accent,
-                                      foregroundColor: pal.onAccent,
-                                    ),
-                                    onPressed: () => _connect('${p.ip}:${p.port}'),
-                                    child: Text(ctrl.tr('اتصال', 'Connect')),
-                                  ),
-                                );
-                              },
+                              child: Icon(Icons.graphic_eq_rounded, size: 36, color: pal.accent),
                             ),
-                    ),
-                  ],
-                ),
-
-                // Tab 4: Acoustic Crystal Chime
-                SingleChildScrollView(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    children: [
-                      Icon(Icons.graphic_eq_rounded, size: 54, color: pal.accent),
-                      const SizedBox(height: 12),
-                      Text(
-                        ctrl.tr(
-                          'نغمهٔ صوتی سوتو (16-FSK @ 16 kHz)',
-                          'Acoustic Sound Chime (16-FSK @ 16 kHz)',
-                        ),
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: pal.text,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        ctrl.tr(
-                          'شناسهٔ دعوت با ۱۶ فرکانس بین ۱۴۰۰ تا ۳۰۵۰ هرتز رمزگذاری می‌شود و حتی بدون اینترنت از طریق اسپیکر و میکروفون منتقل می‌گردد.',
-                          'Encodes your invite across 16 speaker/mic-safe tones (1400–3050 Hz) for offline acoustic pairing.',
-                        ),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13, color: pal.muted),
-                      ),
-                      const SizedBox(height: 16),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: pal.card,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: pal.border),
-                        ),
-                        child: Text(
-                          _chimeBytes > 0
-                              ? ctrl.tr(
-                                  'بسته صوتی WAV آماده است (${(_chimeBytes / 1024).toStringAsFixed(1)} کیلوبایت، 16kHz مونو).',
-                                  'Ready to modulate invite into WAV (${(_chimeBytes / 1024).toStringAsFixed(1)} KB, 16kHz mono PCM).',
-                                )
-                              : ctrl.tr(
-                                  'شناسه فعلی برای نغمه صوتی طولانی‌تر از ۱۲۰ بایت است.',
-                                  'Current invite exceeds the 120-byte acoustic payload limit.',
-                                ),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 12.5, color: pal.text),
+                            const SizedBox(height: 16),
+                            Text(
+                              ctrl.tr('نغمهٔ صوتی (Acoustic Chime)', 'Acoustic Sound Chime'),
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: pal.text,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              ctrl.tr(
+                                'شناسهٔ یک‌بارمصرف شما به‌صورت سیگنال صوتی BFSK آماده شده است تا بدون اینترنت و حتی بدون دوربین با دستگاه مجاور تبادل شود.',
+                                'Your one-time SOT-ID is encoded as a BFSK acoustic chime for offline air-gapped pairing.',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13, height: 1.55, color: pal.muted),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              _chimeBytes > 0
+                                  ? ctrl.tr(
+                                      'بستهٔ صوتی WAV آماده است ($_chimeBytes بایت)',
+                                      'Acoustic WAV packet ready ($_chimeBytes bytes)',
+                                    )
+                                  : ctrl.tr(
+                                      'برای نغمهٔ صوتی از شناسهٔ کوتاه استفاده کنید.',
+                                      'Use a short invite ID for acoustic transmission.',
+                                    ),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: pal.accent,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _TabPill extends StatelessWidget {
+  final SottoPalette pal;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _TabPill({
+    required this.pal,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: selected ? pal.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: selected ? Border.all(color: pal.border) : null,
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? pal.text : pal.muted,
+            ),
+          ),
+        ),
       ),
     );
   }
