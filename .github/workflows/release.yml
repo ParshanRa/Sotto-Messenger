@@ -219,7 +219,7 @@ jobs:
       - name: Build Windows release bundle
         run: flutter build windows --release
 
-      - name: Package Windows archive
+      - name: Package Windows installer & portable archive
         shell: pwsh
         env:
           RN_WIN_B64: ${{ secrets.SOTTO_RN_WIN_X64_B64 }}
@@ -229,13 +229,22 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
           Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist-windows\Sotto-windows-x64.zip -Force
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) {
+            & $iscc "packaging\windows\sotto_installer.iss"
+          } else {
+            choco install innosetup -y --no-progress
+            & $iscc "packaging\windows\sotto_installer.iss"
+          }
           Get-ChildItem dist-windows
 
       - name: Upload Windows bundle
         uses: actions/upload-artifact@v4
         with:
           name: sotto-windows
-          path: dist-windows/Sotto-windows-x64.zip
+          path: |
+            dist-windows/Sotto-Setup-x64.exe
+            dist-windows/Sotto-windows-x64.zip
           if-no-files-found: error
 
   publish-release:

@@ -129,6 +129,11 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  void unlockWithBiometric() {
+    isLocked = false;
+    notifyListeners();
+  }
+
   void setActiveChat(String? peerId) {
     node.activeChatPeerId = peerId;
     if (peerId != null) {

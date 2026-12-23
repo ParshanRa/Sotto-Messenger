@@ -405,6 +405,32 @@ class _SottoAppState extends State<SottoApp> {
     );
   }
 
+  bool get _isAtRoot =>
+      !_showContactDrawer && _activePeerId == null && _sideView == _SideView.chats;
+
+  void _handleSystemBack() {
+    if (_showContactDrawer) {
+      setState(() => _showContactDrawer = false);
+      return;
+    }
+    if (_activePeerId != null) {
+      setState(() => _activePeerId = null);
+      return;
+    }
+    switch (_sideView) {
+      case _SideView.settingsProfile:
+      case _SideView.settingsNetwork:
+      case _SideView.settingsPrivacy:
+      case _SideView.settingsChats:
+      case _SideView.settingsAbout:
+        setState(() => _sideView = _SideView.settingsHub);
+      case _SideView.chats:
+        break;
+      default:
+        setState(() => _sideView = _SideView.chats);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.ctrl;
@@ -419,35 +445,41 @@ class _SottoAppState extends State<SottoApp> {
       title: 'Sotto Messenger',
       debugShowCheckedModeBanner: false,
       theme: SottoThemes.buildThemeData(pal),
-      home: Directionality(
-        textDirection: ctrl.isRtl ? TextDirection.rtl : TextDirection.ltr,
-        child: Builder(
-          builder: (innerCtx) {
-            Widget body;
-            if (ctrl.store.vaultKeyError != null) {
-              body = _VaultErrorScreen(ctrl: ctrl);
-            } else if (!ctrl.store.hasIdentity) {
-              body = OnboardingScreen(ctrl: ctrl);
-            } else if (ctrl.isLocked) {
-              body = LockScreen(ctrl: ctrl);
-            } else {
-              body = LayoutBuilder(
-                builder: (ctx, constraints) {
-                  if (constraints.maxWidth >= 780) {
-                    return _buildDesktopShell(ctx, pal);
-                  }
-                  return _buildMobileShell(ctx, pal);
-                },
-              );
-            }
+      home: PopScope(
+        canPop: _isAtRoot || !ctrl.store.hasIdentity || ctrl.isLocked,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _handleSystemBack();
+        },
+        child: Directionality(
+          textDirection: ctrl.isRtl ? TextDirection.rtl : TextDirection.ltr,
+          child: Builder(
+            builder: (innerCtx) {
+              Widget body;
+              if (ctrl.store.vaultKeyError != null) {
+                body = _VaultErrorScreen(ctrl: ctrl);
+              } else if (!ctrl.store.hasIdentity) {
+                body = OnboardingScreen(ctrl: ctrl);
+              } else if (ctrl.isLocked) {
+                body = LockScreen(ctrl: ctrl);
+              } else {
+                body = LayoutBuilder(
+                  builder: (ctx, constraints) {
+                    if (constraints.maxWidth >= 780) {
+                      return _buildDesktopShell(ctx, pal);
+                    }
+                    return _buildMobileShell(ctx, pal);
+                  },
+                );
+              }
 
-            return Stack(
-              children: [
-                body,
-                if (ctrl.callState.active) CallOverlay(ctrl: ctrl),
-              ],
-            );
-          },
+              return Stack(
+                children: [
+                  body,
+                  if (ctrl.callState.active) CallOverlay(ctrl: ctrl),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );

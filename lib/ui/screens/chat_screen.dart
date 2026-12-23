@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../data/models.dart';
+import '../../platform/native_bridge.dart';
 import '../app_controller.dart';
 import '../l10n.dart';
 import '../sotto_theme.dart';
@@ -35,14 +37,37 @@ class _ChatScreenState extends State<ChatScreen> {
   final Set<String> _selectedIds = {};
   bool _showScrollDown = false;
   bool _searchOpen = false;
-  bool _emojiOpen = false;
+  bool _stickerOpen = false;
   String _searchQuery = '';
   String? _highlightedMsgId;
   int _lastMsgCount = 0;
 
-  static const _quickEmojis = [
-    '😀', '😂', '❤️', '👍', '🙏', '🔥', '👏',
-    '😍', '🤔', '😮', '😢', '🎉', '✨', '🤝',
+  // Voice recording state (hold to record, slide horizontally to cancel, slide up to lock)
+  bool _isRecording = false;
+  bool _recordLocked = false;
+  bool _recordCancelZone = false;
+  int _recordSec = 0;
+  double _recordDragX = 0;
+  double _recordDragY = 0;
+  Timer? _recordTimer;
+
+  static const _sottoStickers = <({String glyph, String labelFa, String labelEn})>[
+    (glyph: '🌿', labelFa: 'سلام', labelEn: 'Hello'),
+    (glyph: '🫶', labelFa: 'ممنون', labelEn: 'Thanks'),
+    (glyph: '🔥', labelFa: 'عالیه', labelEn: 'Fire'),
+    (glyph: '😂', labelFa: 'خنده', labelEn: 'Haha'),
+    (glyph: '😎', labelFa: 'حله', labelEn: 'Cool'),
+    (glyph: '🤍', labelFa: 'قلب', labelEn: 'Love'),
+    (glyph: '🎉', labelFa: 'تبریک', labelEn: 'Congrats'),
+    (glyph: '🙏', labelFa: 'لطفاً', labelEn: 'Please'),
+    (glyph: '👌', labelFa: 'اوکی', labelEn: 'OK'),
+    (glyph: '🤔', labelFa: 'فکر', labelEn: 'Hmm'),
+    (glyph: '😴', labelFa: 'شب بخیر', labelEn: 'Goodnight'),
+    (glyph: '☕', labelFa: 'چای/قهوه', labelEn: 'Coffee'),
+    (glyph: '🚀', labelFa: 'بزن بریم', labelEn: 'Let\'s go'),
+    (glyph: '🛡️', labelFa: 'امن', labelEn: 'Secure'),
+    (glyph: '🤝', labelFa: 'توافق', labelEn: 'Deal'),
+    (glyph: '✨', labelFa: 'درخشان', labelEn: 'Sparkle'),
   ];
 
   @override
@@ -59,6 +84,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.peerId != widget.peerId) {
+      _cancelVoiceRecording();
       widget.ctrl.setActiveChat(widget.peerId);
       _selectedIds.clear();
       _replyTo = null;
@@ -66,14 +92,13 @@ class _ChatScreenState extends State<ChatScreen> {
       _searchOpen = false;
       _searchQuery = '';
       _searchCtrl.clear();
-      _emojiOpen = false;
+      _stickerOpen = false;
       _lastMsgCount = widget.ctrl.store.getMessages(widget.peerId).length;
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(jump: true));
     } else {
       final newCount = widget.ctrl.store.getMessages(widget.peerId).length;
       if (newCount > _lastMsgCount) {
         _lastMsgCount = newCount;
-        // Telegram-style auto-scroll: only pull down if user is already near bottom
         if (!_showScrollDown) {
           WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
         }
@@ -83,6 +108,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _recordTimer?.cancel();
+    if (_isRecording) {
+      unawaited(SottoNativeBridge.cancelVoiceRecord());
+    }
     if (widget.ctrl.node.activeChatPeerId == widget.peerId) {
       widget.ctrl.setActiveChat(null);
     }
@@ -127,6 +156,21 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  bool _checkKeyBlocked(ContactRecord c) {
+    if (!c.keyChangedWarning) return false;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          widget.ctrl.tr(
+            'ابتدا تغییر کلید امنیتی را در اطلاعات مخاطب تأیید کنید.',
+            'Verify the changed security key before sending.',
+          ),
+        ),
+      ),
+    );
+    return true;
+  }
+
   void _send() {
     final c = widget.ctrl.store.findContact(widget.peerId);
     if (c == null) return;
@@ -142,27 +186,166 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    if (c.keyChangedWarning) {
+    if (_checkKeyBlocked(c)) return;
+
+    widget.ctrl.node.sendTextFast(c, text, replyTo: _replyTo);
+    setState(() {
+      _replyTo = null;
+      _stickerOpen = false;
+      _inputCtrl.clear();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  void _sendSticker(String glyph) {
+    final c = widget.ctrl.store.findContact(widget.peerId);
+    if (c == null || _checkKeyBlocked(c)) return;
+    widget.ctrl.node.sendTextFast(c, '[STK]$glyph', replyTo: _replyTo);
+    setState(() {
+      _replyTo = null;
+      _stickerOpen = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  Future<void> _launchCameraAndSend(ContactRecord c) async {
+    if (_checkKeyBlocked(c)) return;
+    final photo = await SottoNativeBridge.capturePhoto();
+    if (!mounted) return;
+    if (photo == null) return;
+    widget.ctrl.node.sendBytesAsFileFast(
+      c,
+      photo.name,
+      photo.mime,
+      'image',
+      photo.bytes,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  Future<void> _pickAndSend(ContactRecord c, {required String mime, required String kind}) async {
+    if (_checkKeyBlocked(c)) return;
+    final picked = await SottoNativeBridge.pickFile(mime: mime);
+    if (!mounted || picked == null) return;
+    widget.ctrl.node.sendBytesAsFileFast(
+      c,
+      picked.name,
+      picked.mime,
+      kind,
+      picked.bytes,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  Future<void> _startVoiceRecording(ContactRecord c) async {
+    if (_checkKeyBlocked(c)) return;
+    final started = await SottoNativeBridge.startVoiceRecord();
+    if (!mounted) return;
+    if (!started) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             widget.ctrl.tr(
-              'ابتدا تغییر کلید امنیتی را در اطلاعات مخاطب تأیید کنید.',
-              'Verify the changed security key before sending.',
+              'دسترسی میکروفون لازم است (یا ضبط صوت روی این پلتفرم در دسترس نیست).',
+              'Microphone permission required (or voice recording unavailable on this platform).',
             ),
           ),
         ),
       );
       return;
     }
-
-    widget.ctrl.node.sendTextFast(c, text, replyTo: _replyTo);
+    HapticFeedback.mediumImpact();
+    _recordTimer?.cancel();
     setState(() {
-      _replyTo = null;
-      _emojiOpen = false;
-      _inputCtrl.clear();
+      _isRecording = true;
+      _recordLocked = false;
+      _recordCancelZone = false;
+      _recordSec = 0;
+      _recordDragX = 0;
+      _recordDragY = 0;
+      _stickerOpen = false;
     });
+    _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _isRecording) {
+        setState(() => _recordSec++);
+      }
+    });
+  }
+
+  void _updateVoiceDrag(Offset offsetFromOrigin) {
+    if (!_isRecording || _recordLocked) return;
+    final isRtl = widget.ctrl.isRtl;
+    // Slide UP locks hands-free recording
+    if (offsetFromOrigin.dy < -65) {
+      HapticFeedback.heavyImpact();
+      setState(() {
+        _recordLocked = true;
+        _recordCancelZone = false;
+        _recordDragX = 0;
+        _recordDragY = 0;
+      });
+      return;
+    }
+    // RTL (Persian): slide RIGHT to cancel; LTR (English): slide LEFT to cancel
+    final cancelDist = isRtl ? offsetFromOrigin.dx : -offsetFromOrigin.dx;
+    final inCancel = cancelDist > 90;
+    setState(() {
+      _recordDragX = offsetFromOrigin.dx;
+      _recordDragY = offsetFromOrigin.dy;
+      _recordCancelZone = inCancel;
+    });
+  }
+
+  Future<void> _finishVoiceRecording(ContactRecord c) async {
+    if (!_isRecording) return;
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    final shouldCancel = _recordCancelZone;
+    setState(() {
+      _isRecording = false;
+      _recordLocked = false;
+      _recordCancelZone = false;
+      _recordDragX = 0;
+      _recordDragY = 0;
+    });
+    if (shouldCancel) {
+      await SottoNativeBridge.cancelVoiceRecord();
+      HapticFeedback.lightImpact();
+      return;
+    }
+    final voice = await SottoNativeBridge.stopVoiceRecord();
+    if (!mounted || voice == null) return;
+    widget.ctrl.node.sendBytesAsFileFast(
+      c,
+      voice.name,
+      voice.mime,
+      'voice',
+      voice.bytes,
+      durSec: voice.durationSec > 0 ? voice.durationSec : _recordSec.clamp(1, 3600),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  Future<void> _cancelVoiceRecording() async {
+    if (!_isRecording) return;
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    if (mounted) {
+      setState(() {
+        _isRecording = false;
+        _recordLocked = false;
+        _recordCancelZone = false;
+        _recordDragX = 0;
+        _recordDragY = 0;
+      });
+    }
+    await SottoNativeBridge.cancelVoiceRecord();
+  }
+
+  String _formatDur(int sec) {
+    final m = (sec ~/ 60).toString().padLeft(1, '0');
+    final s = (sec % 60).toString().padLeft(2, '0');
+    return '$m:$s';
   }
 
   void _showMessageActions(ContactRecord c, MessageRecord m) {
@@ -215,7 +398,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 });
               },
             ),
-            if (m.body.isNotEmpty)
+            if (m.body.isNotEmpty && !m.body.startsWith('[STK]'))
               ListTile(
                 leading: const Icon(Icons.copy_rounded),
                 title: Text(ctrl.tr('کپی متن', 'Copy text')),
@@ -224,7 +407,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   Navigator.pop(ctx);
                 },
               ),
-            if (m.fromMe && m.kind == 'text')
+            if (m.fromMe && m.kind == 'text' && !m.body.startsWith('[STK]'))
               ListTile(
                 leading: const Icon(Icons.edit_outlined),
                 title: Text(ctrl.tr('ویرایش', 'Edit')),
@@ -353,69 +536,82 @@ class _ChatScreenState extends State<ChatScreen> {
       context: context,
       backgroundColor: pal.surface,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ListTile(
-                leading: Icon(Icons.contact_page_outlined, color: pal.accent),
-                title: Text(ctrl.tr('معرفی یک مخاطب', 'Introduce a contact')),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  final others = ctrl.store.contacts
-                      .where((x) => !x.isSelf && x.id != c.id && x.chatType == 'dm')
-                      .toList();
-                  if (others.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(ctrl.tr('مخاطب دیگری موجود نیست', 'No other contacts yet')),
-                      ),
-                    );
-                    return;
-                  }
-                  showDialog<void>(
-                    context: context,
-                    builder: (dctx) => AlertDialog(
-                      title: Text(ctrl.tr('انتخاب مخاطب', 'Pick contact to share')),
-                      content: SizedBox(
-                        width: 280,
-                        child: ListView.builder(
-                          shrinkWrap: true,
-                          itemCount: others.length,
-                          itemBuilder: (_, i) => ListTile(
-                            title: Text(L10n.contactName(others[i], ctrl.lang)),
-                            onTap: () {
-                              ctrl.node.sendIntro(c, others[i]);
-                              Navigator.pop(dctx);
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                },
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: pal.border,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-              ListTile(
-                leading: Icon(Icons.mic_none_rounded, color: pal.accent),
-                title: Text(ctrl.tr('ارسال یادداشت صوتی', 'Send voice note')),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  ctrl.node.sendBytesAsFileFast(
-                    c,
-                    'voice_${DateTime.now().millisecondsSinceEpoch}.wav',
-                    'audio/wav',
-                    'voice',
-                    Uint8List(160),
-                    durSec: 3,
-                  );
-                },
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _AttachOption(
+                    pal: pal,
+                    icon: Icons.photo_outlined,
+                    label: ctrl.tr('عکس', 'Photo'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      unawaited(_pickAndSend(c, mime: 'image/*', kind: 'image'));
+                    },
+                  ),
+                  _AttachOption(
+                    pal: pal,
+                    icon: Icons.music_note_outlined,
+                    label: ctrl.tr('آهنگ', 'Music'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      unawaited(_pickAndSend(c, mime: 'audio/*', kind: 'voice'));
+                    },
+                  ),
+                  _AttachOption(
+                    pal: pal,
+                    icon: Icons.insert_drive_file_outlined,
+                    label: ctrl.tr('فایل', 'File'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      unawaited(_pickAndSend(c, mime: '*/*', kind: 'file'));
+                    },
+                  ),
+                ],
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  void _openFullImage(Uint8List bytes) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(
+          children: [
+            InteractiveViewer(
+              child: Center(child: Image.memory(bytes, fit: BoxFit.contain)),
+            ),
+            PositionedDirectional(
+              top: 8,
+              end: 8,
+              child: IconButton(
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close_rounded, color: Colors.white),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -459,7 +655,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final content = Column(
       children: [
-        // 64px Editorial Chat Header (or Multi-Select Bar)
+        // 62px Editorial Chat Header (or Multi-Select Bar)
         Container(
           height: 62,
           padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -768,6 +964,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               compact: ctrl.store.prefs.compactMode,
                               selected: selected,
                               highlighted: highlighted,
+                              onImageTap: _openFullImage,
                               onReplyTap: m.replyToId.isNotEmpty
                                   ? () => _highlightMessage(m.replyToId)
                                   : null,
@@ -862,123 +1059,63 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
 
-        // Quick 14-Emoji Popover Bar
-        if (_emojiOpen)
+        // Sotto Sticker Tray (replaces Emoji picker)
+        if (_stickerOpen)
           Container(
+            height: 210,
             margin: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: pal.surface,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(18),
               border: Border.all(color: pal.border),
             ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: _quickEmojis.map((em) {
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      _inputCtrl.text = '${_inputCtrl.text}$em';
-                      _inputCtrl.selection = TextSelection.collapsed(
-                        offset: _inputCtrl.text.length,
-                      );
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                      child: Text(em, style: const TextStyle(fontSize: 20)),
-                    ),
-                  );
-                }).toList(),
+            child: GridView.builder(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 1.15,
               ),
+              itemCount: _sottoStickers.length,
+              itemBuilder: (_, i) {
+                final st = _sottoStickers[i];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _sendSticker(st.glyph),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: pal.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: pal.border.withValues(alpha: 0.7)),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(st.glyph, style: const TextStyle(fontSize: 28)),
+                        const SizedBox(height: 2),
+                        Text(
+                          ctrl.tr(st.labelFa, st.labelEn),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 10, color: pal.muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
 
-        // Signature Editorial Floating Single-Pill Composer (NO solid bottom bar!)
+        // Perfectly Centered Floating Single-Pill Composer (with Hold-to-Record Voice Bar!)
         SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 50),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              decoration: BoxDecoration(
-                color: pal.surface,
-                borderRadius: BorderRadius.circular(26),
-                border: Border.all(color: pal.border),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: pal.isDark ? 0.25 : 0.06),
-                    blurRadius: 14,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => _showAttachSheet(c),
-                    icon: Icon(Icons.add_rounded, color: pal.muted, size: 22),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => setState(() => _emojiOpen = !_emojiOpen),
-                    icon: Icon(
-                      _emojiOpen
-                          ? Icons.keyboard_outlined
-                          : Icons.sentiment_satisfied_alt_outlined,
-                      color: _emojiOpen ? pal.accent : pal.muted,
-                      size: 21,
-                    ),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _inputCtrl,
-                      minLines: 1,
-                      maxLines: 5,
-                      onChanged: (v) {
-                        if (v.isNotEmpty) ctrl.node.sendTypingPulse(c);
-                      },
-                      onSubmitted: (_) => _send(),
-                      style: TextStyle(fontSize: 14, color: pal.text),
-                      decoration: InputDecoration(
-                        hintText: ctrl.tr('پیامی بنویسید...', 'Write a message...'),
-                        hintStyle: TextStyle(fontSize: 14, color: pal.muted),
-                        filled: false,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Material(
-                    color: hasText || _editing != null ? pal.accent : pal.card,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: hasText || _editing != null
-                          ? _send
-                          : () => _showAttachSheet(c),
-                      child: SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Icon(
-                          _editing != null
-                              ? Icons.check_rounded
-                              : (hasText ? Icons.send_rounded : Icons.mic_none_rounded),
-                          color: hasText || _editing != null ? pal.onAccent : pal.muted,
-                          size: 19,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+            child: _isRecording
+                ? _buildVoiceRecordingBar(ctrl, pal, c)
+                : _buildNormalComposerBar(ctrl, pal, c, hasText),
           ),
         ),
       ],
@@ -988,6 +1125,323 @@ class _ChatScreenState extends State<ChatScreen> {
       return Container(color: pal.chatBg, child: content);
     }
     return Scaffold(backgroundColor: pal.chatBg, body: SafeArea(child: content));
+  }
+
+  Widget _buildNormalComposerBar(
+    AppController ctrl,
+    SottoPalette pal,
+    ContactRecord c,
+    bool hasText,
+  ) {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 50),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      decoration: BoxDecoration(
+        color: pal.surface,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: pal.border),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: pal.isDark ? 0.25 : 0.06),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          // + Attach (Photo / Music / File)
+          _ComposerIconButton(
+            icon: Icons.add_rounded,
+            color: pal.muted,
+            size: 23,
+            tooltip: ctrl.tr('پیوست (عکس، آهنگ، فایل)', 'Attach (Photo, Music, File)'),
+            onTap: () => _showAttachSheet(c),
+          ),
+          // Sticker Tray Button (replaces Emoji)
+          _ComposerIconButton(
+            icon: _stickerOpen ? Icons.keyboard_outlined : Icons.sticky_note_2_outlined,
+            color: _stickerOpen ? pal.accent : pal.muted,
+            size: 20,
+            tooltip: ctrl.tr('استیکرها', 'Stickers'),
+            onTap: () => setState(() => _stickerOpen = !_stickerOpen),
+          ),
+          const SizedBox(width: 2),
+          // Vertically Centered Input Field
+          Expanded(
+            child: TextField(
+              controller: _inputCtrl,
+              minLines: 1,
+              maxLines: 5,
+              textAlignVertical: TextAlignVertical.center,
+              onChanged: (v) {
+                if (v.isNotEmpty) ctrl.node.sendTypingPulse(c);
+              },
+              onSubmitted: (_) => _send(),
+              style: TextStyle(fontSize: 14.5, color: pal.text, height: 1.3),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: ctrl.tr('پیامی بنویسید...', 'Write a message...'),
+                hintStyle: TextStyle(fontSize: 14, color: pal.muted),
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+              ),
+            ),
+          ),
+          // Camera Button right next to Voice (when empty)
+          if (!hasText && _editing == null)
+            _ComposerIconButton(
+              icon: Icons.camera_alt_outlined,
+              color: pal.muted,
+              size: 20,
+              tooltip: ctrl.tr('دوربین', 'Camera'),
+              onTap: () => unawaited(_launchCameraAndSend(c)),
+            ),
+          const SizedBox(width: 4),
+          // Send Button OR Hold-to-Record Mic Button
+          if (hasText || _editing != null)
+            Material(
+              color: pal.accent,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _send,
+                child: SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Icon(
+                    _editing != null ? Icons.check_rounded : Icons.send_rounded,
+                    color: pal.onAccent,
+                    size: 19,
+                  ),
+                ),
+              ),
+            )
+          else
+            GestureDetector(
+              onLongPressStart: (_) => unawaited(_startVoiceRecording(c)),
+              onLongPressMoveUpdate: (d) => _updateVoiceDrag(d.offsetFromOrigin),
+              onLongPressEnd: (_) {
+                if (!_recordLocked) {
+                  unawaited(_finishVoiceRecording(c));
+                }
+              },
+              onTap: () {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    duration: const Duration(seconds: 2),
+                    content: Text(
+                      ctrl.tr(
+                        'برای ضبط صدا نگه دارید · بالا بکشید تا قفل شود',
+                        'Hold to record voice · Slide up to lock',
+                      ),
+                    ),
+                  ),
+                );
+              },
+              child: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: pal.card,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Icon(Icons.mic_none_rounded, color: pal.text, size: 21),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVoiceRecordingBar(AppController ctrl, SottoPalette pal, ContactRecord c) {
+    final slideHint = ctrl.isRtl
+        ? 'برای لغو به راست بکشید →   ↑ قفل'
+        : '← Slide left to cancel   ↑ Lock';
+
+    return Container(
+      height: 52,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: _recordCancelZone ? pal.dangerSoft : pal.surface,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: _recordCancelZone ? pal.danger : pal.accent, width: 1.4),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: pal.isDark ? 0.25 : 0.08),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (_recordLocked) ...[
+            _ComposerIconButton(
+              icon: Icons.delete_outline_rounded,
+              color: pal.danger,
+              size: 22,
+              tooltip: ctrl.tr('حذف ضبط', 'Discard'),
+              onTap: () => unawaited(_cancelVoiceRecording()),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              color: pal.danger,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            _formatDur(_recordSec),
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              color: pal.text,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Transform.translate(
+              offset: Offset(_recordLocked ? 0 : (_recordDragX * 0.25).clamp(-36, 36), 0),
+              child: Text(
+                _recordLocked
+                    ? ctrl.tr('ضبط قفل شد · برای ارسال بزنید', 'Recording locked · Tap send')
+                    : (_recordCancelZone
+                        ? ctrl.tr('رها کنید تا حذف شود', 'Release to delete')
+                        : slideHint),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: _recordCancelZone ? pal.danger : pal.muted,
+                  fontWeight: _recordCancelZone ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+          if (_recordLocked)
+            Material(
+              color: pal.accent,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => unawaited(_finishVoiceRecording(c)),
+                child: SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Icon(Icons.send_rounded, color: pal.onAccent, size: 19),
+                ),
+              ),
+            )
+          else
+            Transform.translate(
+              offset: Offset(0, (_recordDragY * 0.3).clamp(-26, 0)),
+              child: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: _recordCancelZone ? pal.danger : pal.accent,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  _recordCancelZone ? Icons.delete_outline_rounded : Icons.mic_rounded,
+                  color: Colors.white,
+                  size: 20,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ComposerIconButton extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final double size;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _ComposerIconButton({
+    required this.icon,
+    required this.color,
+    required this.size,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: SizedBox(
+          width: 38,
+          height: 38,
+          child: Center(
+            child: Icon(icon, color: color, size: size),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AttachOption extends StatelessWidget {
+  final SottoPalette pal;
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _AttachOption({
+    required this.pal,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 54,
+              height: 54,
+              decoration: BoxDecoration(
+                color: pal.accentSoft,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: pal.accent, size: 25),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: pal.text),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -999,6 +1453,7 @@ class _EditorialMessageBubble extends StatelessWidget {
   final bool compact;
   final bool selected;
   final bool highlighted;
+  final void Function(Uint8List bytes) onImageTap;
   final VoidCallback? onReplyTap;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
@@ -1011,6 +1466,7 @@ class _EditorialMessageBubble extends StatelessWidget {
     required this.compact,
     required this.selected,
     required this.highlighted,
+    required this.onImageTap,
     this.onReplyTap,
     required this.onTap,
     required this.onLongPress,
@@ -1022,6 +1478,46 @@ class _EditorialMessageBubble extends StatelessWidget {
     final bg = isMe ? pal.bubbleOut : pal.bubbleIn;
     final fg = isMe ? pal.bubbleOutText : pal.text;
     final subFg = isMe ? pal.bubbleOutText.withValues(alpha: 0.65) : pal.muted;
+    final isSticker = msg.kind == 'text' && msg.body.startsWith('[STK]');
+
+    if (isSticker) {
+      final glyph = msg.body.substring(5);
+      return Align(
+        alignment: isMe ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
+        child: GestureDetector(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          onSecondaryTap: onLongPress,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              children: [
+                Text(glyph, style: const TextStyle(fontSize: 64)),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      L10n.formatTime(msg.timestamp),
+                      style: TextStyle(fontSize: 10.5, color: pal.muted),
+                    ),
+                    if (isMe) ...[
+                      const SizedBox(width: 4),
+                      TickIndicator(msg: msg, mutedColor: pal.muted, readColor: pal.accent),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    Uint8List? imageBytes;
+    if (msg.kind == 'image' && msg.localPath.isNotEmpty) {
+      imageBytes = ctrl.store.readMediaBytes(msg.localPath);
+    }
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 240),
@@ -1093,17 +1589,63 @@ class _EditorialMessageBubble extends StatelessWidget {
                         ),
                       ),
                     ),
-                  if (msg.kind == 'intro')
-                    _IntroCard(msg: msg, ctrl: ctrl, pal: pal, fg: fg)
+                  if (msg.kind == 'image' && imageBytes != null && imageBytes.isNotEmpty)
+                    GestureDetector(
+                      onTap: () => onImageTap(imageBytes!),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.memory(
+                          imageBytes,
+                          width: 220,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                    )
                   else if (msg.kind == 'voice')
+                    InkWell(
+                      onTap: () {
+                        if (msg.localPath.isEmpty) return;
+                        final b = ctrl.store.readMediaBytes(msg.localPath);
+                        if (b != null && b.isNotEmpty) {
+                          final ext = msg.fileName.toLowerCase().endsWith('.wav') ? 'wav' : 'm4a';
+                          unawaited(SottoNativeBridge.playAudioBytes(b, ext: ext));
+                        }
+                      },
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.play_circle_outline_rounded, color: fg, size: 28),
+                          const SizedBox(width: 8),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                msg.fileName.isNotEmpty && !msg.fileName.startsWith('voice_')
+                                    ? msg.fileName
+                                    : ctrl.tr('یادداشت صوتی', 'Voice note'),
+                                style: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w600),
+                              ),
+                              if (msg.durationSec > 0)
+                                Text(
+                                  '${msg.durationSec}s',
+                                  style: TextStyle(color: subFg, fontSize: 11),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (msg.kind == 'file')
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.play_circle_outline_rounded, color: fg, size: 26),
+                        Icon(Icons.insert_drive_file_outlined, color: fg, size: 24),
                         const SizedBox(width: 8),
-                        Text(
-                          '${ctrl.tr("یادداشت صوتی", "Voice note")} (${msg.durationSec}s)',
-                          style: TextStyle(color: fg, fontSize: 13.5),
+                        Flexible(
+                          child: Text(
+                            msg.fileName.isNotEmpty ? msg.fileName : ctrl.tr('فایل', 'File'),
+                            style: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ],
                     )
@@ -1161,46 +1703,6 @@ class _EditorialMessageBubble extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _IntroCard extends StatelessWidget {
-  final MessageRecord msg;
-  final AppController ctrl;
-  final SottoPalette pal;
-  final Color fg;
-
-  const _IntroCard({
-    required this.msg,
-    required this.ctrl,
-    required this.pal,
-    required this.fg,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.contact_page_outlined, color: fg),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                msg.introName.isNotEmpty ? msg.introName : ctrl.tr('مخاطب معرفی‌شده', 'Shared Contact'),
-                style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: 13.5),
-              ),
-              Text(
-                ctrl.tr('کارت تماس رمزنگاری‌شده', 'Encrypted contact card'),
-                style: TextStyle(color: fg.withValues(alpha: 0.7), fontSize: 11.5),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }

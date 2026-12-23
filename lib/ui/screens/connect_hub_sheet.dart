@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../crypto/acoustic_chime.dart';
 import '../../data/models.dart';
+import '../../platform/native_bridge.dart';
 import '../app_controller.dart';
 import '../sotto_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -68,7 +70,6 @@ class _ConnectHubSheetState extends State<ConnectHubSheet> {
   final _addrCtrl = TextEditingController();
   late int _tab;
   late String _myInviteId;
-  late String _myCardWire;
   bool _busy = false;
   String _status = '';
   int _chimeBytes = 0;
@@ -83,7 +84,6 @@ class _ConnectHubSheetState extends State<ConnectHubSheet> {
 
   void _regenerate() {
     _myInviteId = widget.ctrl.node.generateOneTimeInviteId();
-    _myCardWire = widget.ctrl.node.exportMyContactCard();
     try {
       if (_myInviteId.length <= 120) {
         _chimeBytes = AcousticChime.encodeToWav(_myInviteId).length;
@@ -119,6 +119,15 @@ class _ConnectHubSheetState extends State<ConnectHubSheet> {
         _status = '$e';
       });
     }
+  }
+
+  Future<void> _scanQr() async {
+    final scanned = await SottoNativeBridge.scanQrCode(
+      prompt: widget.ctrl.tr('کد QR سوتو را اسکن کنید', 'Scan Sotto QR Code'),
+    );
+    if (!mounted || scanned == null || scanned.isEmpty) return;
+    _addrCtrl.text = scanned;
+    await _connect(scanned);
   }
 
   void _copy(String value, String label) {
@@ -268,14 +277,16 @@ class _ConnectHubSheetState extends State<ConnectHubSheet> {
                               icon: const Icon(Icons.copy_rounded, size: 16),
                               label: Text(ctrl.tr('کپی شناسه', 'Copy SOT-ID')),
                             ),
-                            OutlinedButton.icon(
-                              onPressed: () => _copy(
-                                _myCardWire,
-                                ctrl.tr('کارت تماس', 'Contact Card'),
+                            if (Platform.isAndroid)
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: pal.card,
+                                  foregroundColor: pal.text,
+                                ),
+                                onPressed: _busy ? null : _scanQr,
+                                icon: Icon(Icons.qr_code_scanner_rounded, size: 17, color: pal.accent),
+                                label: Text(ctrl.tr('اسکن QR', 'Scan QR')),
                               ),
-                              icon: const Icon(Icons.badge_outlined, size: 16),
-                              label: Text(ctrl.tr('کپی کارت', 'Signed Card')),
-                            ),
                             OutlinedButton.icon(
                               onPressed: () => setState(_regenerate),
                               icon: const Icon(Icons.refresh_rounded, size: 16),
@@ -287,11 +298,11 @@ class _ConnectHubSheetState extends State<ConnectHubSheet> {
                         Divider(color: pal.border),
                         const SizedBox(height: 14),
 
-                        // Connect Input
+                        // Connect Input (SOT-ID or IP:Port — Signed Card removed)
                         Text(
                           ctrl.tr(
-                            'شناسهٔ مخاطب (SOT-...، کارت ~L4:... یا IP:Port):',
-                            'Peer SOT-ID, signed card (~L4:...), or IP:Port:',
+                            'شناسهٔ مخاطب (SOT-...) یا آدرس مستقیم (IP:Port):',
+                            'Peer SOT-ID (SOT-...) or direct IP:Port:',
                           ),
                           style: TextStyle(
                             fontSize: 12.5,
@@ -305,15 +316,27 @@ class _ConnectHubSheetState extends State<ConnectHubSheet> {
                           minLines: 1,
                           maxLines: 3,
                           decoration: InputDecoration(
-                            hintText: 'SOT-... / ~L4:... / 192.168.1.25:48291',
-                            suffixIcon: IconButton(
-                              onPressed: () async {
-                                final data = await Clipboard.getData('text/plain');
-                                if (data?.text != null) {
-                                  _addrCtrl.text = data!.text!;
-                                }
-                              },
-                              icon: const Icon(Icons.content_paste_rounded, size: 19),
+                            hintText: 'SOT-... / 192.168.1.25:48291',
+                            suffixIcon: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (Platform.isAndroid)
+                                  IconButton(
+                                    tooltip: ctrl.tr('اسکن با دوربین', 'Scan QR'),
+                                    onPressed: _busy ? null : _scanQr,
+                                    icon: Icon(Icons.qr_code_scanner_rounded, size: 20, color: pal.accent),
+                                  ),
+                                IconButton(
+                                  tooltip: ctrl.tr('جای‌گذاری', 'Paste'),
+                                  onPressed: () async {
+                                    final data = await Clipboard.getData('text/plain');
+                                    if (data?.text != null) {
+                                      _addrCtrl.text = data!.text!;
+                                    }
+                                  },
+                                  icon: const Icon(Icons.content_paste_rounded, size: 19),
+                                ),
+                              ],
                             ),
                           ),
                         ),
