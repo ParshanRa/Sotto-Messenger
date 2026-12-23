@@ -7,7 +7,7 @@
 **Zero-Server, Post-Quantum, Multi-Path P2P Messenger for Windows, Android & Linux**  
 **پیام‌رسان غیرمتمرکز، پساکوانتومی و چندمسیره برای ویندوز، اندروید و لینوکس**
 
-[![Version](https://img.shields.io/badge/version-1.0.0-1F4D3A?style=flat-square)](https://github.com/ParshanRa/Sotto-Messenger/releases/latest)
+[![Version](https://img.shields.io/badge/version-1.0.1-1F4D3A?style=flat-square)](https://github.com/ParshanRa/Sotto-Messenger/releases/latest)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Android%20%7C%20Linux-171512?style=flat-square)](#)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-1F4D3A?style=flat-square)](LICENSE)
 [![Encryption](https://img.shields.io/badge/encryption-ML--KEM--768%20%2B%20X25519%20%2B%20AES--256--GCM-2E5A74?style=flat-square)](#)
