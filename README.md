@@ -7,6 +7,11 @@
 **A peer-to-peer messenger with no server in the middle.**
 **پیام‌رسان همتا‌به‌همتا، بدون سرور در میان.**
 
+[![Version](https://img.shields.io/github/v/release/ParshanRa/Sotto-Messenger?style=flat-square&color=1F4D3A&label=version)](https://github.com/ParshanRa/Sotto-Messenger/releases/latest)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Android%20%7C%20Linux-171512?style=flat-square)](#download)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-1F4D3A?style=flat-square)](LICENSE)
+[![Encryption](https://img.shields.io/badge/ML--KEM--768%20%2B%20X25519%20%2B%20AES--256--GCM-post--quantum-2E5A74?style=flat-square)](#the-core)
+
 [![Download](https://img.shields.io/badge/Download-latest%20release-1F4D3A?style=for-the-badge)](https://github.com/ParshanRa/Sotto-Messenger/releases/latest)
 
 [English](#english) · [فارسی](#فارسی)
