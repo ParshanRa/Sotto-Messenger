@@ -14,6 +14,9 @@ class ChatScreen extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback onOpenProfile;
   final bool embedded;
+  final Future<bool> Function()? onStartVoiceOverride;
+  final Future<PickedMediaFile?> Function()? onStopVoiceOverride;
+  final Future<void> Function()? onCancelVoiceOverride;
 
   const ChatScreen({
     super.key,
@@ -22,6 +25,9 @@ class ChatScreen extends StatefulWidget {
     required this.onBack,
     required this.onOpenProfile,
     this.embedded = false,
+    this.onStartVoiceOverride,
+    this.onStopVoiceOverride,
+    this.onCancelVoiceOverride,
   });
 
   @override
@@ -42,13 +48,18 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _highlightedMsgId;
   int _lastMsgCount = 0;
 
-  // Voice recording state (hold to record, slide horizontally to cancel, slide up to lock)
+  // Voice recording state (persistent pointer listener: hold=record, release=send, slide sideways=cancel, slide up=lock)
   bool _isRecording = false;
+  bool _startingRecord = false;
+  bool _pointerReleasedBeforeStart = false;
   bool _recordLocked = false;
   bool _recordCancelZone = false;
   int _recordSec = 0;
   double _recordDragX = 0;
   double _recordDragY = 0;
+  int? _activeVoicePointer;
+  Offset? _pointerDownPos;
+  DateTime? _pointerDownAt;
   Timer? _recordTimer;
 
   static const _sottoStickers = <({String glyph, String labelFa, String labelEn})>[
@@ -237,11 +248,38 @@ class _ChatScreenState extends State<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
-  Future<void> _startVoiceRecording(ContactRecord c) async {
-    if (_checkKeyBlocked(c)) return;
-    final started = await SottoNativeBridge.startVoiceRecord();
-    if (!mounted) return;
+  Future<bool> _nativeStartVoice() =>
+      widget.onStartVoiceOverride?.call() ?? SottoNativeBridge.startVoiceRecord();
+
+  Future<PickedMediaFile?> _nativeStopVoice() =>
+      widget.onStopVoiceOverride?.call() ?? SottoNativeBridge.stopVoiceRecord();
+
+  Future<void> _nativeCancelVoice() =>
+      widget.onCancelVoiceOverride?.call() ?? SottoNativeBridge.cancelVoiceRecord();
+
+  void _onMicPointerDown(PointerDownEvent e, ContactRecord c) {
+    if (_isRecording || _startingRecord) return;
+    _activeVoicePointer = e.pointer;
+    _pointerDownPos = e.position;
+    _pointerDownAt = DateTime.now();
+    _pointerReleasedBeforeStart = false;
+    unawaited(_beginVoiceHold(c));
+  }
+
+  Future<void> _beginVoiceHold(ContactRecord c) async {
+    if (_checkKeyBlocked(c)) {
+      _activeVoicePointer = null;
+      return;
+    }
+    _startingRecord = true;
+    final started = await _nativeStartVoice();
+    _startingRecord = false;
+    if (!mounted) {
+      if (started) unawaited(_nativeCancelVoice());
+      return;
+    }
     if (!started) {
+      _activeVoicePointer = null;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -252,6 +290,25 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ),
       );
+      return;
+    }
+    // Handle quick tap released before async start finished
+    if (_pointerReleasedBeforeStart || _activeVoicePointer == null) {
+      _pointerReleasedBeforeStart = false;
+      await _nativeCancelVoice();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text(
+              widget.ctrl.tr(
+                'برای ضبط صدا نگه دارید · بالا بکشید تا قفل شود',
+                'Hold to record voice · Slide up to lock',
+              ),
+            ),
+          ),
+        );
+      }
       return;
     }
     HapticFeedback.mediumImpact();
@@ -272,12 +329,15 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  void _updateVoiceDrag(Offset offsetFromOrigin) {
-    if (!_isRecording || _recordLocked) return;
-    final isRtl = widget.ctrl.isRtl;
+  void _onMicPointerMove(PointerMoveEvent e) {
+    if (e.pointer != _activeVoicePointer || !_isRecording || _recordLocked) return;
+    final origin = _pointerDownPos;
+    if (origin == null) return;
+    final delta = e.position - origin;
     // Slide UP locks hands-free recording
-    if (offsetFromOrigin.dy < -65) {
+    if (delta.dy < -65) {
       HapticFeedback.heavyImpact();
+      _activeVoicePointer = null;
       setState(() {
         _recordLocked = true;
         _recordCancelZone = false;
@@ -286,14 +346,61 @@ class _ChatScreenState extends State<ChatScreen> {
       });
       return;
     }
-    // RTL (Persian): slide RIGHT to cancel; LTR (English): slide LEFT to cancel
-    final cancelDist = isRtl ? offsetFromOrigin.dx : -offsetFromOrigin.dx;
-    final inCancel = cancelDist > 90;
+    // Slide sideways to cancel (primary: right in RTL, left in LTR; either side beyond 110px also cancels)
+    final primaryCancelDist = widget.ctrl.isRtl ? delta.dx : -delta.dx;
+    final inCancel = primaryCancelDist > 80 || delta.dx.abs() > 110;
+    if (primaryCancelDist > 130 || delta.dx.abs() > 145) {
+      _activeVoicePointer = null;
+      HapticFeedback.lightImpact();
+      unawaited(_cancelVoiceRecording());
+      return;
+    }
     setState(() {
-      _recordDragX = offsetFromOrigin.dx;
-      _recordDragY = offsetFromOrigin.dy;
+      _recordDragX = delta.dx;
+      _recordDragY = delta.dy;
       _recordCancelZone = inCancel;
     });
+  }
+
+  void _onMicPointerUp(PointerUpEvent e, ContactRecord c) {
+    if (e.pointer != _activeVoicePointer) return;
+    _activeVoicePointer = null;
+    if (_startingRecord) {
+      _pointerReleasedBeforeStart = true;
+      return;
+    }
+    if (!_isRecording || _recordLocked) return;
+    final heldMs = _pointerDownAt == null
+        ? 1000
+        : DateTime.now().difference(_pointerDownAt!).inMilliseconds;
+    if (heldMs < 300 && !_recordCancelZone) {
+      unawaited(_cancelVoiceRecording());
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(
+            widget.ctrl.tr(
+              'برای ضبط صدا نگه دارید · بالا بکشید تا قفل شود',
+              'Hold to record voice · Slide up to lock',
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    unawaited(_finishVoiceRecording(c));
+  }
+
+  void _onMicPointerCancel(PointerCancelEvent e) {
+    if (e.pointer != _activeVoicePointer) return;
+    _activeVoicePointer = null;
+    if (_startingRecord) {
+      _pointerReleasedBeforeStart = true;
+      return;
+    }
+    if (_isRecording && !_recordLocked) {
+      unawaited(_cancelVoiceRecording());
+    }
   }
 
   Future<void> _finishVoiceRecording(ContactRecord c) async {
@@ -301,6 +408,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _recordTimer?.cancel();
     _recordTimer = null;
     final shouldCancel = _recordCancelZone;
+    final recordedSec = _recordSec;
     setState(() {
       _isRecording = false;
       _recordLocked = false;
@@ -309,11 +417,11 @@ class _ChatScreenState extends State<ChatScreen> {
       _recordDragY = 0;
     });
     if (shouldCancel) {
-      await SottoNativeBridge.cancelVoiceRecord();
+      await _nativeCancelVoice();
       HapticFeedback.lightImpact();
       return;
     }
-    final voice = await SottoNativeBridge.stopVoiceRecord();
+    final voice = await _nativeStopVoice();
     if (!mounted || voice == null) return;
     widget.ctrl.node.sendBytesAsFileFast(
       c,
@@ -321,7 +429,7 @@ class _ChatScreenState extends State<ChatScreen> {
       voice.mime,
       'voice',
       voice.bytes,
-      durSec: voice.durationSec > 0 ? voice.durationSec : _recordSec.clamp(1, 3600),
+      durSec: voice.durationSec > 0 ? voice.durationSec : recordedSec.clamp(1, 3600),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
@@ -330,6 +438,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!_isRecording) return;
     _recordTimer?.cancel();
     _recordTimer = null;
+    _activeVoicePointer = null;
     if (mounted) {
       setState(() {
         _isRecording = false;
@@ -339,7 +448,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _recordDragY = 0;
       });
     }
-    await SottoNativeBridge.cancelVoiceRecord();
+    await _nativeCancelVoice();
   }
 
   String _formatDur(int sec) {
@@ -1108,14 +1217,12 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
 
-        // Perfectly Centered Floating Single-Pill Composer (with Hold-to-Record Voice Bar!)
+        // Unified Floating Single-Pill Composer (Mic Listener stays mounted across state transitions!)
         SafeArea(
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-            child: _isRecording
-                ? _buildVoiceRecordingBar(ctrl, pal, c)
-                : _buildNormalComposerBar(ctrl, pal, c, hasText),
+            child: _buildUnifiedComposerBar(ctrl, pal, c, hasText),
           ),
         ),
       ],
@@ -1127,19 +1234,29 @@ class _ChatScreenState extends State<ChatScreen> {
     return Scaffold(backgroundColor: pal.chatBg, body: SafeArea(child: content));
   }
 
-  Widget _buildNormalComposerBar(
+  Widget _buildUnifiedComposerBar(
     AppController ctrl,
     SottoPalette pal,
     ContactRecord c,
     bool hasText,
   ) {
+    final slideHint = ctrl.isRtl
+        ? 'برای لغو به راست بکشید →   ↑ قفل'
+        : '← Slide left to cancel   ↑ Lock';
+    final showSend = (hasText || _editing != null) && !_isRecording;
+
     return Container(
-      constraints: const BoxConstraints(minHeight: 50),
+      constraints: const BoxConstraints(minHeight: 52),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
       decoration: BoxDecoration(
-        color: pal.surface,
+        color: _isRecording && _recordCancelZone ? pal.dangerSoft : pal.surface,
         borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: pal.border),
+        border: Border.all(
+          color: _isRecording
+              ? (_recordCancelZone ? pal.danger : pal.accent)
+              : pal.border,
+          width: _isRecording ? 1.4 : 1,
+        ),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: pal.isDark ? 0.25 : 0.06),
@@ -1151,59 +1268,104 @@ class _ChatScreenState extends State<ChatScreen> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          // + Attach (Photo / Music / File)
-          _ComposerIconButton(
-            icon: Icons.add_rounded,
-            color: pal.muted,
-            size: 23,
-            tooltip: ctrl.tr('پیوست (عکس، آهنگ، فایل)', 'Attach (Photo, Music, File)'),
-            onTap: () => _showAttachSheet(c),
-          ),
-          // Sticker Tray Button (replaces Emoji)
-          _ComposerIconButton(
-            icon: _stickerOpen ? Icons.keyboard_outlined : Icons.sticky_note_2_outlined,
-            color: _stickerOpen ? pal.accent : pal.muted,
-            size: 20,
-            tooltip: ctrl.tr('استیکرها', 'Stickers'),
-            onTap: () => setState(() => _stickerOpen = !_stickerOpen),
-          ),
-          const SizedBox(width: 2),
-          // Vertically Centered Input Field
-          Expanded(
-            child: TextField(
-              controller: _inputCtrl,
-              minLines: 1,
-              maxLines: 5,
-              textAlignVertical: TextAlignVertical.center,
-              onChanged: (v) {
-                if (v.isNotEmpty) ctrl.node.sendTypingPulse(c);
-              },
-              onSubmitted: (_) => _send(),
-              style: TextStyle(fontSize: 14.5, color: pal.text, height: 1.3),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: ctrl.tr('پیامی بنویسید...', 'Write a message...'),
-                hintStyle: TextStyle(fontSize: 14, color: pal.muted),
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+          if (_isRecording) ...[
+            if (_recordLocked) ...[
+              _ComposerIconButton(
+                key: const ValueKey('voice_discard_btn'),
+                icon: Icons.delete_outline_rounded,
+                color: pal.danger,
+                size: 22,
+                tooltip: ctrl.tr('حذف ضبط', 'Discard'),
+                onTap: () => unawaited(_cancelVoiceRecording()),
+              ),
+              const SizedBox(width: 4),
+            ] else
+              const SizedBox(width: 8),
+            Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(color: pal.danger, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              _formatDur(_recordSec),
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                color: pal.text,
               ),
             ),
-          ),
-          // Camera Button right next to Voice (when empty)
-          if (!hasText && _editing == null)
-            _ComposerIconButton(
-              icon: Icons.camera_alt_outlined,
-              color: pal.muted,
-              size: 20,
-              tooltip: ctrl.tr('دوربین', 'Camera'),
-              onTap: () => unawaited(_launchCameraAndSend(c)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Transform.translate(
+                offset: Offset(_recordLocked ? 0 : (_recordDragX * 0.22).clamp(-36, 36), 0),
+                child: Text(
+                  _recordLocked
+                      ? ctrl.tr('ضبط قفل شد · برای ارسال بزنید', 'Recording locked · Tap send')
+                      : (_recordCancelZone
+                          ? ctrl.tr('رها کنید تا حذف شود', 'Release to cancel')
+                          : slideHint),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _recordCancelZone ? pal.danger : pal.muted,
+                    fontWeight: _recordCancelZone ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
             ),
+          ] else ...[
+            _ComposerIconButton(
+              icon: Icons.add_rounded,
+              color: pal.muted,
+              size: 23,
+              tooltip: ctrl.tr('پیوست (عکس، آهنگ، فایل)', 'Attach (Photo, Music, File)'),
+              onTap: () => _showAttachSheet(c),
+            ),
+            _ComposerIconButton(
+              icon: _stickerOpen ? Icons.keyboard_outlined : Icons.sticky_note_2_outlined,
+              color: _stickerOpen ? pal.accent : pal.muted,
+              size: 20,
+              tooltip: ctrl.tr('استیکرها', 'Stickers'),
+              onTap: () => setState(() => _stickerOpen = !_stickerOpen),
+            ),
+            const SizedBox(width: 2),
+            Expanded(
+              child: TextField(
+                controller: _inputCtrl,
+                minLines: 1,
+                maxLines: 5,
+                textAlignVertical: TextAlignVertical.center,
+                onChanged: (v) {
+                  if (v.isNotEmpty) ctrl.node.sendTypingPulse(c);
+                },
+                onSubmitted: (_) => _send(),
+                style: TextStyle(fontSize: 14.5, color: pal.text, height: 1.3),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: ctrl.tr('پیامی بنویسید...', 'Write a message...'),
+                  hintStyle: TextStyle(fontSize: 14, color: pal.muted),
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                ),
+              ),
+            ),
+            if (!hasText && _editing == null)
+              _ComposerIconButton(
+                icon: Icons.camera_alt_outlined,
+                color: pal.muted,
+                size: 20,
+                tooltip: ctrl.tr('دوربین', 'Camera'),
+                onTap: () => unawaited(_launchCameraAndSend(c)),
+              ),
+          ],
           const SizedBox(width: 4),
-          // Send Button OR Hold-to-Record Mic Button
-          if (hasText || _editing != null)
+          // End Action Slot: Send (when typing or locked) OR Persistent Mic Listener (never unmounted while holding!)
+          if (showSend)
             Material(
               color: pal.accent,
               shape: const CircleBorder(),
@@ -1221,116 +1383,9 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
             )
-          else
-            GestureDetector(
-              onLongPressStart: (_) => unawaited(_startVoiceRecording(c)),
-              onLongPressMoveUpdate: (d) => _updateVoiceDrag(d.offsetFromOrigin),
-              onLongPressEnd: (_) {
-                if (!_recordLocked) {
-                  unawaited(_finishVoiceRecording(c));
-                }
-              },
-              onTap: () {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    duration: const Duration(seconds: 2),
-                    content: Text(
-                      ctrl.tr(
-                        'برای ضبط صدا نگه دارید · بالا بکشید تا قفل شود',
-                        'Hold to record voice · Slide up to lock',
-                      ),
-                    ),
-                  ),
-                );
-              },
-              child: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: pal.card,
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
-                child: Icon(Icons.mic_none_rounded, color: pal.text, size: 21),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildVoiceRecordingBar(AppController ctrl, SottoPalette pal, ContactRecord c) {
-    final slideHint = ctrl.isRtl
-        ? 'برای لغو به راست بکشید →   ↑ قفل'
-        : '← Slide left to cancel   ↑ Lock';
-
-    return Container(
-      height: 52,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: _recordCancelZone ? pal.dangerSoft : pal.surface,
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: _recordCancelZone ? pal.danger : pal.accent, width: 1.4),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: pal.isDark ? 0.25 : 0.08),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          if (_recordLocked) ...[
-            _ComposerIconButton(
-              icon: Icons.delete_outline_rounded,
-              color: pal.danger,
-              size: 22,
-              tooltip: ctrl.tr('حذف ضبط', 'Discard'),
-              onTap: () => unawaited(_cancelVoiceRecording()),
-            ),
-            const SizedBox(width: 6),
-          ],
-          Container(
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(
-              color: pal.danger,
-              shape: BoxShape.circle,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            _formatDur(_recordSec),
-            style: TextStyle(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-              color: pal.text,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Transform.translate(
-              offset: Offset(_recordLocked ? 0 : (_recordDragX * 0.25).clamp(-36, 36), 0),
-              child: Text(
-                _recordLocked
-                    ? ctrl.tr('ضبط قفل شد · برای ارسال بزنید', 'Recording locked · Tap send')
-                    : (_recordCancelZone
-                        ? ctrl.tr('رها کنید تا حذف شود', 'Release to delete')
-                        : slideHint),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: _recordCancelZone ? pal.danger : pal.muted,
-                  fontWeight: _recordCancelZone ? FontWeight.w700 : FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-          if (_recordLocked)
+          else if (_isRecording && _recordLocked)
             Material(
+              key: const ValueKey('voice_locked_send_btn'),
               color: pal.accent,
               shape: const CircleBorder(),
               child: InkWell(
@@ -1344,20 +1399,35 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             )
           else
-            Transform.translate(
-              offset: Offset(0, (_recordDragY * 0.3).clamp(-26, 0)),
-              child: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: _recordCancelZone ? pal.danger : pal.accent,
-                  shape: BoxShape.circle,
+            Listener(
+              key: const ValueKey('voice_mic_listener'),
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (e) => _onMicPointerDown(e, c),
+              onPointerMove: _onMicPointerMove,
+              onPointerUp: (e) => _onMicPointerUp(e, c),
+              onPointerCancel: _onMicPointerCancel,
+              child: Transform.translate(
+                offset: Offset(
+                  0,
+                  _isRecording ? (_recordDragY * 0.25).clamp(-22, 0) : 0,
                 ),
-                alignment: Alignment.center,
-                child: Icon(
-                  _recordCancelZone ? Icons.delete_outline_rounded : Icons.mic_rounded,
-                  color: Colors.white,
-                  size: 20,
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: _isRecording
+                        ? (_recordCancelZone ? pal.danger : pal.accent)
+                        : pal.card,
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    _isRecording
+                        ? (_recordCancelZone ? Icons.delete_outline_rounded : Icons.mic_rounded)
+                        : Icons.mic_none_rounded,
+                    color: _isRecording ? Colors.white : pal.text,
+                    size: 21,
+                  ),
                 ),
               ),
             ),
@@ -1375,6 +1445,7 @@ class _ComposerIconButton extends StatelessWidget {
   final VoidCallback onTap;
 
   const _ComposerIconButton({
+    super.key,
     required this.icon,
     required this.color,
     required this.size,

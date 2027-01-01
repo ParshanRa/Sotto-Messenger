@@ -435,6 +435,7 @@ class PeerNode {
   /* ==================== TCP SERVER & FRAMING ==================== */
 
   void _onIncomingSocket(Socket sock) {
+    unawaited(sock.done.catchError((_) {}));
     final rip = sock.remoteAddress.address.split('%').first;
     final cur = _ipConnCounts[rip] ?? 0;
     if (_totalIncomingConns >= _maxIncomingConns || cur >= _maxIncomingPerIp) {
@@ -574,6 +575,7 @@ class PeerNode {
   }
 
   void _registerSocket(String peerId, Socket sock) {
+    unawaited(sock.done.catchError((_) {}));
     final old = _peers.putIfAbsent(peerId, () => sock);
     if (!identical(old, sock)) {
       _peers[peerId] = sock;
@@ -914,6 +916,7 @@ class PeerNode {
     _registerSocket(contact.id, sock);
     unawaited(_handleClientSocket(sock, contact.id, true));
     onContactAdded?.call(contact);
+    _sendMyProfileTo(contact);
     return contact;
   }
 
@@ -936,6 +939,8 @@ class PeerNode {
     final hsJson = jsonEncode({
       't': 'hs',
       'name': me.displayName,
+      'bio': store.prefs.bio,
+      'avatar': store.prefs.avatarB64,
       'port': listenPort,
       'eps': buildMyEndpoints().join(','),
       'ot': otToken ?? '',
@@ -968,18 +973,27 @@ class PeerNode {
         }());
       }
       final res = await waiter.future.timeout(
-        const Duration(milliseconds: 4500),
+        const Duration(milliseconds: 5500),
         onTimeout: () => null,
       );
-      if (res != null) return res;
+      if (res != null) {
+        if (LocalStore.isPlaceholderName(res.name)) {
+          _scheduleFastProfileSync(res);
+        }
+        return res;
+      }
       if (ok) {
+        final fallback = store.prefs.language == 'fa'
+            ? 'مخاطب ${targetPubHex.substring(0, 6)}'
+            : 'Contact ${targetPubHex.substring(0, 6)}';
         final c = store.upsertContact(
           targetPub,
-          'Contact ${targetPubHex.substring(0, 6)}',
+          fallback,
           directPort,
           directHost.isNotEmpty ? [directHost] : [],
         );
         onContactAdded?.call(c);
+        _scheduleFastProfileSync(c);
         return c;
       }
       throw const SocketException('Could not reach contact via direct TCP, DHT, or blind relays.');
@@ -1426,15 +1440,27 @@ class PeerNode {
           final eps = remoteIp.isNotEmpty
               ? [remoteIp.contains(':') ? '[$remoteIp]' : remoteIp]
               : <String>[];
+          final hName = (obj['name'] as String?) ?? '';
           final c = store.upsertContact(
             senderPub,
-            (obj['name'] as String?) ?? '',
+            hName,
             (obj['port'] as num?)?.toInt() ?? 48291,
             eps,
           );
+          if (obj.containsKey('bio') || obj.containsKey('avatar')) {
+            store.updateContactProfile(
+              peerId,
+              hName.isNotEmpty ? hName : null,
+              obj.containsKey('bio') ? (obj['bio'] as String?) : null,
+              (obj['avatar'] as String?)?.isNotEmpty == true ? obj['avatar'] as String : null,
+            );
+          }
           final hadPq = c.pc4.hasPeerPqEk;
           _tryApplyPeerPqEk(c, obj);
           if (!hadPq && c.pc4.hasPeerPqEk) _sendPqSyncAsync(senderPub, true);
+          if (obj['wantProfile'] == true && store.me != null) {
+            _sendMyProfileTo(c);
+          }
           onPeerStatusChanged?.call(peerId);
           break;
         case 'hs':
@@ -1451,12 +1477,21 @@ class PeerNode {
             if (!hEps.contains(epStr)) hEps.insert(0, epStr);
           }
           final existed = store.findContact(peerId) != null;
+          final hsName = (obj['name'] as String?) ?? '';
           final c = store.upsertContact(
             senderPub,
-            (obj['name'] as String?) ?? '',
+            hsName,
             (obj['port'] as num?)?.toInt() ?? 48291,
             hEps,
           );
+          if (obj.containsKey('bio') || obj.containsKey('avatar')) {
+            store.updateContactProfile(
+              c.id,
+              hsName.isNotEmpty ? hsName : null,
+              obj.containsKey('bio') ? (obj['bio'] as String?) : null,
+              (obj['avatar'] as String?)?.isNotEmpty == true ? obj['avatar'] as String : null,
+            );
+          }
           _tryApplyPeerPqEk(c, obj);
           final waiter = _hsWaiter;
           final matchedKey = SottoId.matchesExpectedKey(
@@ -1466,11 +1501,14 @@ class PeerNode {
           );
           if (waiter != null && !waiter.isCompleted && matchedKey) {
             waiter.complete(c);
-          } else if (!isReply && store.me != null) {
+          }
+          if (!isReply && store.me != null) {
             final me = store.me!;
             final rep = jsonEncode({
               't': 'hs',
               'name': me.displayName,
+              'bio': store.prefs.bio,
+              'avatar': store.prefs.avatarB64,
               'port': listenPort,
               'eps': buildMyEndpoints().join(','),
               'ot': '',
@@ -1487,6 +1525,9 @@ class PeerNode {
           }
           if (!existed) onContactAdded?.call(c);
           onPeerStatusChanged?.call(c.id);
+          if (LocalStore.isPlaceholderName(c.name)) {
+            _scheduleFastProfileSync(c);
+          }
           _sendSyncHaveAsync(c.id, force: true);
           break;
         case 'sync_have':
@@ -2128,6 +2169,51 @@ class PeerNode {
       ),
     );
     return _deliverMultiPath(contact, framePersian, Uint8List.fromList(utf8.encode(wire)));
+  }
+
+  void _sendMyProfileTo(ContactRecord c) {
+    final me = store.me;
+    if (me == null || c.isSelf) return;
+    try {
+      final pPub = Pc3Engine.fromHex(c.pubHex);
+      final js = jsonEncode({
+        't': 'profile',
+        'name': me.displayName,
+        'bio': store.prefs.bio,
+        'avatar': store.prefs.avatarB64,
+      });
+      final wire = _sealSmart(pPub, 5, Uint8List.fromList(utf8.encode(js)));
+      unawaited(_deliverMultiPath(c, framePersian, Uint8List.fromList(utf8.encode(wire))));
+    } catch (_) {}
+  }
+
+  /// Actively requests a peer's real profile immediately after adding if the
+  /// contact still has a placeholder name (`Contact xxxxxx`), stopping the
+  /// moment the real name arrives.
+  void _scheduleFastProfileSync(ContactRecord c) {
+    final me = store.me;
+    if (me == null || c.isSelf) return;
+    const delaysMs = [1200, 3500, 8000, 18000];
+    unawaited(() async {
+      for (final d in delaysMs) {
+        await Future<void>.delayed(Duration(milliseconds: d));
+        final cur = store.findContact(c.id);
+        if (cur == null || !LocalStore.isPlaceholderName(cur.name)) return;
+        try {
+          final pPub = Pc3Engine.fromHex(cur.pubHex);
+          final js = jsonEncode({
+            't': 'hello',
+            'name': me.displayName,
+            'bio': store.prefs.bio,
+            'port': listenPort,
+            'pqek': _getMyPqEkB64(),
+            'wantProfile': true,
+          });
+          final wire = _sealSmart(pPub, 5, Uint8List.fromList(utf8.encode(js)));
+          await _deliverMultiPath(cur, framePersian, Uint8List.fromList(utf8.encode(wire)));
+        } catch (_) {}
+      }
+    }());
   }
 
   void broadcastProfileUpdate() {

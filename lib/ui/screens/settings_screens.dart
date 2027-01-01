@@ -764,7 +764,7 @@ class AboutScreen extends StatefulWidget {
 class _AboutScreenState extends State<AboutScreen> {
   static const String _repoUrl = 'https://github.com/ParshanRa/Sotto-Messenger';
   static const String _tonAddr = 'UQCRbvpLHdzU-xRklhdr8LOozGod1-9svUFxP2TRK5rElRJN';
-  static const String _currentVer = '1.0.1';
+  static const String _currentVer = '1.2.0';
 
   List<SelfTestItem>? _results;
   bool _running = false;

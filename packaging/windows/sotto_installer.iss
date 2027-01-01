@@ -1,5 +1,5 @@
 #define MyAppName "Sotto Messenger"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "Sotto Messenger"
 #define MyAppURL "https://github.com/ParshanRa/Sotto-Messenger"
 #define MyAppExeName "sotto.exe"

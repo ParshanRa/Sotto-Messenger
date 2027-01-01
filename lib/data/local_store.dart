@@ -340,6 +340,12 @@ class LocalStore {
     }
   }
 
+  static bool isPlaceholderName(String name) {
+    final t = name.trim();
+    if (t.isEmpty) return true;
+    return RegExp(r'^(Contact|مخاطب)\s+[0-9a-fA-F]{4,}$').hasMatch(t);
+  }
+
   ContactRecord upsertContact(
     Uint8List pubKey,
     String name,
@@ -347,6 +353,7 @@ class LocalStore {
     List<String> eps,
   ) {
     final id = Pc3Engine.toHex(pubKey);
+    final cleanName = name.trim();
     var c = findContact(id);
     if (c == null) {
       final fallbackName = prefs.language == 'fa'
@@ -354,14 +361,18 @@ class LocalStore {
           : 'Contact ${id.substring(0, 6)}';
       c = ContactRecord(
         id: id,
-        name: name.trim().isNotEmpty ? name.trim() : fallbackName,
+        name: cleanName.isNotEmpty ? cleanName : fallbackName,
         pubHex: id,
         port: port > 0 ? port : 48291,
         isSelf: me != null && Pc3Engine.toHex(me!.pubKey) == id,
       );
       contacts.add(c);
     } else {
-      if (name.trim().isNotEmpty && !c.isSelf) c.name = name.trim();
+      if (cleanName.isNotEmpty &&
+          !c.isSelf &&
+          (!isPlaceholderName(cleanName) || isPlaceholderName(c.name))) {
+        c.name = cleanName;
+      }
       if (port > 0) c.port = port;
     }
     for (final ep in eps) {
