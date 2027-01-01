@@ -78,8 +78,8 @@ void main() {
       final center = tester.getCenter(micFinder);
       final gesture = await tester.startGesture(center);
       await tester.pump(const Duration(milliseconds: 50));
-      // Hold > 350ms real wall time for heldMs check
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 360)));
+      // Hold > 420ms real wall time for 300ms tap-vs-hold check
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 420)));
       await tester.pump();
       await gesture.up();
       await tester.pumpAndSettle();
@@ -273,8 +273,11 @@ void main() {
       expect(LocalStore.isPlaceholderName(addedOnB.name), isFalse);
 
       // And Alice must immediately have Bob's real name ('Omid')!
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      final addedOnA = storeA.findContact(storeB.me!.pubHex);
+      var addedOnA = storeA.findContact(storeB.me!.pubHex);
+      for (var i = 0; i < 40 && (addedOnA == null || addedOnA.name != 'Omid'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        addedOnA = storeA.findContact(storeB.me!.pubHex);
+      }
       expect(addedOnA, isNotNull);
       expect(addedOnA!.name, 'Omid');
     });

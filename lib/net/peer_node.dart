@@ -2314,12 +2314,13 @@ class PeerNode {
     try {
       _discSock?.close();
     } catch (_) {}
-    for (final s in _peers.values) {
+    final peerSocks = List<Socket>.from(_peers.values);
+    _peers.clear();
+    for (final s in peerSocks) {
       try {
         s.destroy();
       } catch (_) {}
     }
-    _peers.clear();
     _udpPeers.clear();
     try {
       _bridgeSock?.destroy();

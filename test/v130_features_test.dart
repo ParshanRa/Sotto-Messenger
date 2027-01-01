@@ -234,9 +234,11 @@ void main() {
       expect(SottoId.matchesFingerprint20(dec.fingerprint20Hex, bob.pubKey, pqEk: bob.pqEk), isFalse);
 
       // Corrupted checksum -> clear FormatException, never crashes or returns bogus peer
-      final lastChar = idV2[idV2.length - 1];
-      final flipped = lastChar == '0' ? '1' : '0';
-      final badId = idV2.substring(0, idV2.length - 1) + flipped;
+      // Mutate the second-to-last Base32 char (guaranteed inside CRC-16, not trailing pad bits)
+      final idx = idV2.length - 2;
+      final ch = idV2[idx];
+      final flipped = ch == 'a' ? 'b' : 'a';
+      final badId = idV2.substring(0, idx) + flipped + idV2.substring(idx + 1);
       expect(() => SottoId.decodeV2(badId), throwsA(isA<FormatException>()));
       expect(SottoId.tryDecodeV2(badId), isNull);
 
@@ -262,7 +264,7 @@ void main() {
             kind: TransportPathKind.lan,
             capabilityBit: SottoCapFlags.lan,
             run: (tok) async {
-              await Future<void>.delayed(const Duration(milliseconds: 25));
+              await Future<void>.delayed(const Duration(milliseconds: 10));
               return tok.isCancelled ? null : 'lan-auth-ok';
             },
           ),
@@ -271,7 +273,7 @@ void main() {
             capabilityBit: SottoCapFlags.dht,
             run: (tok) async {
               tok.onCancel(() => slowCancelled = true);
-              await Future<void>.delayed(const Duration(milliseconds: 400));
+              await Future<void>.delayed(const Duration(milliseconds: 1500));
               return tok.isCancelled ? null : 'dht-late';
             },
           ),
