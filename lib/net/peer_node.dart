@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -497,31 +498,38 @@ class PeerNode {
   Future<void> _handleClientSocket(
     Socket sock,
     String? initialPeerId,
-    bool initialHandshakeDone,
-  ) async {
+    bool initialHandshakeDone, {
+    Stream<Uint8List>? streamOverride,
+  }) async {
     var peerId = initialPeerId;
     var hsDone = initialHandshakeDone;
     final remoteIp = sock.remoteAddress.address.split('%').first;
     final buf = BytesBuilder(copy: false);
 
     try {
-      await for (final chunk in sock) {
+      await for (final chunk in (streamOverride ?? sock)) {
         buf.add(chunk);
-        while (true) {
-          final bytes = buf.toBytes();
-          if (bytes.length < 4) break;
+        while (buf.isNotEmpty) {
+          final bytes = buf.takeBytes();
+          if (bytes.length < 4) {
+            buf.add(bytes);
+            break;
+          }
           final total = ByteData.sublistView(bytes, 0, 4).getUint32(0, Endian.big);
           final maxLen = (hsDone || peerId != null) ? _maxAuthFrame : _maxPreAuthFrame;
           if (total < 1 || total > maxLen) {
             sock.destroy();
             return;
           }
-          if (bytes.length < 4 + total) break;
+          if (bytes.length < 4 + total) {
+            buf.add(bytes);
+            break;
+          }
           final kind = bytes[4];
           final payload = Uint8List.fromList(Uint8List.sublistView(bytes, 5, 4 + total));
-          final remaining = Uint8List.fromList(Uint8List.sublistView(bytes, 4 + total));
-          buf.clear();
-          if (remaining.isNotEmpty) buf.add(remaining);
+          if (bytes.length > 4 + total) {
+            buf.add(Uint8List.sublistView(bytes, 4 + total));
+          }
 
           if (kind == frameKeepalive) continue;
           if (kind == frameAutoHandshake) {
@@ -666,20 +674,26 @@ class PeerNode {
         final buf = BytesBuilder(copy: false);
         await for (final chunk in sock) {
           buf.add(chunk);
-          while (true) {
-            final bytes = buf.toBytes();
-            if (bytes.length < 4) break;
+          while (buf.isNotEmpty) {
+            final bytes = buf.takeBytes();
+            if (bytes.length < 4) {
+              buf.add(bytes);
+              break;
+            }
             final total = ByteData.sublistView(bytes, 0, 4).getUint32(0, Endian.big);
             if (total < 1 || total > _maxAuthFrame) {
               sock.destroy();
               break;
             }
-            if (bytes.length < 4 + total) break;
+            if (bytes.length < 4 + total) {
+              buf.add(bytes);
+              break;
+            }
             final fk = bytes[4];
             final pl = Uint8List.fromList(Uint8List.sublistView(bytes, 5, 4 + total));
-            final rem = Uint8List.fromList(Uint8List.sublistView(bytes, 4 + total));
-            buf.clear();
-            if (rem.isNotEmpty) buf.add(rem);
+            if (bytes.length > 4 + total) {
+              buf.add(Uint8List.sublistView(bytes, 4 + total));
+            }
 
             if (fk == frameBridgeChallenge) {
               final ch = jsonDecode(utf8.decode(pl)) as Map<String, dynamic>;
@@ -915,28 +929,45 @@ class PeerNode {
 
     final replyCompleter = Completer<Uint8List>();
     final buf = BytesBuilder(copy: false);
-    late final StreamSubscription<Uint8List> sub;
-    sub = sock.listen((chunk) {
+    final postHsStream = StreamController<Uint8List>();
+    var hsFinished = false;
+    sock.listen((chunk) {
+      if (hsFinished) {
+        if (!postHsStream.isClosed) postHsStream.add(chunk);
+        return;
+      }
       buf.add(chunk);
-      final bytes = buf.toBytes();
-      if (bytes.length < 4) return;
+      final bytes = buf.takeBytes();
+      if (bytes.length < 4) {
+        buf.add(bytes);
+        return;
+      }
       final total = ByteData.sublistView(bytes, 0, 4).getUint32(0, Endian.big);
-      if (bytes.length >= 4 + total) {
-        final fk = bytes[4];
-        final pl = Uint8List.fromList(Uint8List.sublistView(bytes, 5, 4 + total));
-        sub.cancel();
-        if (fk != frameAutoHandshake) {
+      if (bytes.length < 4 + total) {
+        buf.add(bytes);
+        return;
+      }
+      hsFinished = true;
+      final fk = bytes[4];
+      final pl = Uint8List.fromList(Uint8List.sublistView(bytes, 5, 4 + total));
+      if (bytes.length > 4 + total && !postHsStream.isClosed) {
+        postHsStream.add(Uint8List.fromList(Uint8List.sublistView(bytes, 4 + total)));
+      }
+      if (fk != frameAutoHandshake) {
+        if (!replyCompleter.isCompleted) {
           replyCompleter.completeError(const FormatException('Invalid handshake reply'));
-        } else {
-          replyCompleter.complete(pl);
         }
+      } else {
+        if (!replyCompleter.isCompleted) replyCompleter.complete(pl);
       }
     }, onError: (Object e) {
       if (!replyCompleter.isCompleted) replyCompleter.completeError(e);
+      if (!postHsStream.isClosed) postHsStream.addError(e);
     }, onDone: () {
       if (!replyCompleter.isCompleted) {
         replyCompleter.completeError(const SocketException('Connection closed'));
       }
+      if (!postHsStream.isClosed) postHsStream.close();
     });
 
     final reply = await replyCompleter.future.timeout(const Duration(seconds: 4));
@@ -954,7 +985,7 @@ class PeerNode {
       eps,
     );
     _registerSocket(contact.id, sock);
-    unawaited(_handleClientSocket(sock, contact.id, true));
+    unawaited(_handleClientSocket(sock, contact.id, true, streamOverride: postHsStream.stream));
     onContactAdded?.call(contact);
     _sendMyProfileTo(contact);
     return contact;
@@ -1418,6 +1449,46 @@ class PeerNode {
           store.updateContactLastSeen(peerId, ts);
           onPeerStatusChanged?.call(peerId);
           break;
+        case 'grp_msg':
+          final gid = (obj['gid'] as String?) ?? '';
+          final gname = (obj['gname'] as String?) ?? '';
+          final mid = (obj['id'] as String?) ?? _generateUuid();
+          final body = (obj['body'] as String?) ?? '';
+          final ts = (obj['ts'] as num?)?.toInt() ??
+              (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+          if (gid.isNotEmpty && body.isNotEmpty && messageDedup.markIfNew(mid)) {
+            var grp = store.findContact(gid);
+            if (grp == null) {
+              grp = ContactRecord(
+                id: gid,
+                name: gname.isNotEmpty ? gname : 'Group',
+                pubHex: gid.replaceFirst('grp_', ''),
+                chatType: 'group',
+                groupMemberPubHexes: [if (store.me != null) store.me!.pubHex, peerId],
+                lastSeen: ts,
+              );
+              store.contacts.add(grp);
+              onContactAdded?.call(grp);
+            }
+            final grpMsg = MessageRecord(
+              id: mid,
+              peerId: gid,
+              fromMe: false,
+              kind: 'text',
+              body: body,
+              timestamp: ts,
+              delivered: true,
+              acked: true,
+              read: activeChatPeerId == gid,
+            );
+            store.addMessage(grpMsg);
+            if (activeChatPeerId != gid) {
+              grp.unread++;
+              store.save();
+            }
+            onMessageReceived?.call(grpMsg);
+          }
+          break;
         case 'read':
           var changed = false;
           final ids = obj['ids'];
@@ -1605,6 +1676,7 @@ class PeerNode {
                         ),
                       )
                     : m.wireText;
+                if (w.isEmpty) continue;
                 unawaited(
                   _deliverMultiPath(
                     c,
@@ -1624,6 +1696,7 @@ class PeerNode {
             final c = _ackWaiters[ackId];
             if (c != null && !c.isCompleted) c.complete(true);
             store.markAcked(ackId);
+            transferEngine.markReceiverAcked(ackId);
             onMessageUpdated?.call(peerId);
           }
           break;
@@ -1670,40 +1743,15 @@ class PeerNode {
           }
           break;
         case 'file':
-          final fname = (obj['fname'] as String?) ?? 'file.bin';
-          final data = base64.decode((obj['data'] as String?) ?? '');
-          final saved = store.saveMediaFile(fname, data);
-          final m = MessageRecord(
-            id: (obj['id'] as String?) ?? _generateUuid(),
-            peerId: peerId,
-            fromMe: false,
-            kind: (obj['kind'] as String?) ?? 'file',
-            body: (obj['body'] as String?) ?? '',
-            fileName: fname,
-            mime: (obj['mime'] as String?) ?? 'application/octet-stream',
-            localPath: saved,
-            fileSize: data.length,
-            durationSec: (obj['dur'] as num?)?.toInt() ?? 0,
-            replyToId: (obj['rid'] as String?) ?? '',
-            replyToSender: (obj['rsnd'] as String?) ?? '',
-            replyToBody: (obj['rbdy'] as String?) ?? '',
-            wireText: wireText,
-            timestamp: (obj['ts'] as num?)?.toInt() ??
-                (DateTime.now().millisecondsSinceEpoch ~/ 1000),
-            delivered: true,
+          unawaited(
+            _handleIncomingFileAsync(
+              peerId: peerId,
+              senderPub: Uint8List.fromList(senderPub),
+              remoteIp: remoteIp,
+              obj: obj,
+              viaRelay: viaRelay,
+            ),
           );
-          final isNew = store.addMessage(m);
-          _sendDeliveryAckAsync(peerId, senderPub, m.id, viaRelay);
-          if (isNew) {
-            if (activeChatPeerId == peerId) {
-              store.markRead(m.id);
-              store.clearUnread(peerId);
-              sendReadReceipt(peerId, all: true, ids: [m.id]);
-            } else {
-              store.incrementUnread(peerId);
-            }
-            onMessageReceived?.call(m);
-          }
           break;
         case 'intro':
           final fname = (obj['fname'] as String?) ?? 'Contact';
@@ -1744,6 +1792,91 @@ class PeerNode {
     } catch (_) {}
   }
 
+  /// Crash-proof, non-blocking incoming file/photo/voice handler:
+  /// - Upserts contact just like `case 'msg'` so new senders appear immediately
+  /// - Decodes base64 in a background Isolate (zero UI freeze / OOM spike)
+  /// - Saves encrypted `.senc` media asynchronously
+  /// - NEVER stores multi-MB wireText inside vault.pc3
+  /// - Sends real device-level delivery ACK ONLY AFTER media is safely saved & added to store!
+  Future<void> _handleIncomingFileAsync({
+    required String peerId,
+    required Uint8List senderPub,
+    required String remoteIp,
+    required Map<String, dynamic> obj,
+    required bool viaRelay,
+  }) async {
+    try {
+      final eps = remoteIp.isNotEmpty
+          ? [remoteIp.contains(':') ? '[$remoteIp]' : remoteIp]
+          : <String>[];
+      final existed = store.findContact(peerId) != null;
+      final c = store.upsertContact(
+        senderPub,
+        (obj['name'] as String?) ?? '',
+        (obj['port'] as num?)?.toInt() ?? 48291,
+        eps,
+      );
+      _tryApplyPeerPqEk(c, obj);
+      if (viaRelay) {
+        _tcpFailUntilMs[peerId] = DateTime.now().millisecondsSinceEpoch + 30000;
+      }
+
+      final fname = (obj['fname'] as String?) ?? 'file.bin';
+      final rawB64 = (obj['data'] as String?) ?? '';
+      if (rawB64.isEmpty) {
+        _log('Dropped empty incoming file payload from ${peerId.substring(0, 8)}');
+        return;
+      }
+      final data = await _decodeBase64InIsolate(rawB64);
+      if (data.isEmpty) return;
+
+      final saved = await store.saveMediaFileAsync(fname, data);
+      if (saved.isEmpty) {
+        _log('Failed saving incoming media $fname from ${peerId.substring(0, 8)}');
+        return;
+      }
+
+      final m = MessageRecord(
+        id: (obj['id'] as String?) ?? _generateUuid(),
+        peerId: peerId,
+        fromMe: false,
+        kind: (obj['kind'] as String?) ?? 'file',
+        body: (obj['body'] as String?) ?? '',
+        fileName: fname,
+        mime: (obj['mime'] as String?) ?? 'application/octet-stream',
+        localPath: saved,
+        fileSize: data.length,
+        durationSec: (obj['dur'] as num?)?.toInt() ?? 0,
+        replyToId: (obj['rid'] as String?) ?? '',
+        replyToSender: (obj['rsnd'] as String?) ?? '',
+        replyToBody: (obj['rbdy'] as String?) ?? '',
+        wireText: '', // NEVER store multi-MB wireText inside vault.pc3!
+        timestamp: (obj['ts'] as num?)?.toInt() ??
+            (DateTime.now().millisecondsSinceEpoch ~/ 1000),
+        delivered: true,
+      );
+      final isNew = store.addMessage(m);
+      if (!existed) onContactAdded?.call(c);
+
+      // Send device-level ACK ONLY AFTER file is safely persisted to disk & store!
+      _sendDeliveryAckAsync(peerId, senderPub, m.id, viaRelay);
+
+      if (isNew) {
+        if (activeChatPeerId == peerId) {
+          store.markRead(m.id);
+          store.clearUnread(peerId);
+          sendReadReceipt(peerId, all: false, ids: [m.id]);
+        } else {
+          store.incrementUnread(peerId);
+        }
+        onMessageReceived?.call(m);
+        onMessageUpdated?.call(peerId);
+      }
+    } catch (e) {
+      _log('Incoming file error from ${peerId.substring(0, 8)}: $e');
+    }
+  }
+
   /* ==================== DELIVERY & OUTBOX ==================== */
 
   Future<bool> _deliverMultiPath(
@@ -1751,6 +1884,7 @@ class PeerNode {
     int frameKind,
     Uint8List payload, {
     String? ackMsgId,
+    void Function(int sentChunks, int totalChunks)? onChunkProgress,
   }) async {
     if (contact.isSelf) return false;
     final sock = _peers[contact.id];
@@ -1762,12 +1896,16 @@ class PeerNode {
       }
       _writeFrame(sock, frameKind, payload);
       if (ackWaiter == null) return true;
+      final waitMs = payload.length > 65536 ? 8000 : 1200;
       final ok = await ackWaiter.future.timeout(
-        const Duration(milliseconds: 800),
+        Duration(milliseconds: waitMs),
         onTimeout: () => false,
       );
       _ackWaiters.remove(ackMsgId);
-      if (ok) return true;
+      if (ok) {
+        onChunkProgress?.call(1, 1);
+        return true;
+      }
     }
 
     // Tier 2a: Cached live UDP peer (fast path)
@@ -1775,12 +1913,14 @@ class PeerNode {
       final cached = _udpPeers[contact.id];
       if (cached != null &&
           await dht.sendReliableFrame(cached, frameKind, payload, timeoutMs: 1200)) {
+        onChunkProgress?.call(1, 1);
         return true;
       }
     }
 
     // Tier 3: Personal Bridge
     if (isBridgeConnected && _sendViaBridge(contact.id, frameKind, payload)) {
+      onChunkProgress?.call(1, 1);
       return true;
     }
 
@@ -1788,7 +1928,12 @@ class PeerNode {
     if (frameKind == framePersian && store.prefs.blindRelaysEnabled) {
       final peerPub = Pc3Engine.fromHex(contact.pubHex);
       final wireTxt = utf8.decode(payload, allowMalformed: true);
-      if (await relay.publishBlindContent(peerPub, wireTxt, timeoutMs: 3500)) {
+      if (await relay.publishBlindContent(
+        peerPub,
+        wireTxt,
+        timeoutMs: 4500,
+        onChunkProgress: onChunkProgress,
+      )) {
         return true;
       }
     }
@@ -1897,13 +2042,47 @@ class PeerNode {
     }
   }
 
+  static Future<Uint8List> _decodeBase64InIsolate(String rawB64) =>
+      Isolate.run(() => base64.decode(rawB64));
+
+  static Future<Uint8List> _encodeFilePayloadInIsolate({
+    required String msgId,
+    required String senderName,
+    required int senderPort,
+    required String fileName,
+    required String mime,
+    required String kind,
+    required String caption,
+    required int durSec,
+    required Uint8List dataBytes,
+    required int ts,
+  }) =>
+      Isolate.run(() {
+        final payload = <String, dynamic>{
+          't': 'file',
+          'id': msgId,
+          'name': senderName,
+          'port': senderPort,
+          'fname': fileName,
+          'mime': mime,
+          'kind': kind,
+          'body': caption,
+          'dur': durSec,
+          'data': base64.encode(dataBytes),
+          'ts': ts,
+        };
+        return Uint8List.fromList(utf8.encode(jsonEncode(payload)));
+      });
+
   /* ==================== PUBLIC MESSAGING API ==================== */
 
   void sendReadReceipt(String peerId, {bool all = false, List<String> ids = const []}) {
     final c = store.findContact(peerId);
-    if (c == null || c.isSelf || store.me == null) return;
+    if (c == null || c.isSelf || c.chatType != 'dm' || store.me == null) return;
+    final pub = Pc3Engine.fromHex(c.pubHex);
+    if (pub.length != 32) return;
     final wire = _sealSmart(
-      Pc3Engine.fromHex(c.pubHex),
+      pub,
       1,
       Uint8List.fromList(
         utf8.encode(
@@ -1920,12 +2099,14 @@ class PeerNode {
   }
 
   void sendTypingPulse(ContactRecord contact) {
-    if (store.me == null || contact.isSelf) return;
+    if (store.me == null || contact.isSelf || contact.chatType != 'dm') return;
+    final pub = Pc3Engine.fromHex(contact.pubHex);
+    if (pub.length != 32) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - (_lastTypingSentMs[contact.id] ?? 0) < 3000) return;
     _lastTypingSentMs[contact.id] = now;
     final wire = _sealSmart(
-      Pc3Engine.fromHex(contact.pubHex),
+      pub,
       1,
       Uint8List.fromList(utf8.encode(jsonEncode({'t': 'typing'}))),
     );
@@ -1941,9 +2122,11 @@ class PeerNode {
     if (store.me == null || msgId.isEmpty) return;
     store.setMessageReaction(msgId, emoji);
     onMessageUpdated?.call(contact.id);
-    if (contact.isSelf) return;
+    if (contact.isSelf || contact.chatType != 'dm') return;
+    final pub = Pc3Engine.fromHex(contact.pubHex);
+    if (pub.length != 32) return;
     final wire = _sealSmart(
-      Pc3Engine.fromHex(contact.pubHex),
+      pub,
       1,
       Uint8List.fromList(
         utf8.encode(jsonEncode({'t': 'react', 'id': msgId, 'em': emoji})),
@@ -1957,9 +2140,11 @@ class PeerNode {
     final clean = newBody.trim();
     store.editMessageBody(msgId, clean);
     onMessageUpdated?.call(contact.id);
-    if (contact.isSelf) return;
+    if (contact.isSelf || contact.chatType != 'dm') return;
+    final pub = Pc3Engine.fromHex(contact.pubHex);
+    if (pub.length != 32) return;
     final wire = _sealSmart(
-      Pc3Engine.fromHex(contact.pubHex),
+      pub,
       1,
       Uint8List.fromList(
         utf8.encode(jsonEncode({'t': 'edit', 'id': msgId, 'body': clean})),
@@ -2050,10 +2235,64 @@ class PeerNode {
     if (!contact.pc4.isPostQuantumActive) {
       payload['pqek'] = _getMyPqEkB64();
     }
+    // Group chat path: never pass 20-byte group pubHex to 1-to-1 X25519 _sealSmart!
+    if (contact.chatType == 'group') {
+      final grpRec = MessageRecord(
+        id: id,
+        peerId: contact.id,
+        fromMe: true,
+        kind: 'text',
+        body: text,
+        wireText: '',
+        timestamp: ts,
+        delivered: true,
+        acked: true,
+        read: false,
+        replyToId: rId,
+        replyToSender: rSnd,
+        replyToBody: rBody,
+      );
+      store.addMessage(grpRec);
+      onMessageUpdated?.call(contact.id);
+      // Fan-out encrypted group message to all members with valid 32-byte keys over relays/direct
+      final grpPayload = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            't': 'grp_msg',
+            'gid': contact.id,
+            'gname': contact.name,
+            'id': id,
+            'name': me.displayName,
+            'body': text,
+            'ts': ts,
+          }),
+        ),
+      );
+      for (final mPubHex in contact.groupMemberPubHexes) {
+        if (mPubHex == me.pubHex || mPubHex.length != 64) continue;
+        final memberContact = store.findContact(mPubHex) ??
+            ContactRecord(id: mPubHex, name: '', pubHex: mPubHex);
+        try {
+          final wire = _sealSmart(Pc3Engine.fromHex(mPubHex), 2, grpPayload);
+          unawaited(
+            _deliverMultiPath(
+              memberContact,
+              framePersian,
+              Uint8List.fromList(utf8.encode(wire)),
+              ackMsgId: id,
+            ),
+          );
+        } catch (_) {}
+      }
+      return grpRec;
+    }
+
+    final peerPub = Pc3Engine.fromHex(contact.pubHex);
+    if (!contact.isSelf && peerPub.length != 32) return null;
     final wire = contact.isSelf
         ? ''
         : _sealSmart(
-            Pc3Engine.fromHex(contact.pubHex),
+            peerPub,
             2,
             Uint8List.fromList(utf8.encode(jsonEncode(payload))),
           );
@@ -2120,11 +2359,11 @@ class PeerNode {
       rBody = replyTo.body.isNotEmpty ? replyTo.body : replyTo.fileName;
     }
 
-    // Immediately register progress notifier so the bubble shows circular progress right away
+    // Immediately register upload progress notifier so the bubble shows circular progress right away
     if (!contact.isSelf) {
-      transferEngine.updateDownloadProgress(
+      transferEngine.updateUploadProgress(
         msgId: id,
-        bytesReceived: 0,
+        bytesSent: 0,
         totalBytes: bytes.length,
         completedChunks: 0,
         totalChunks: 1,
@@ -2225,63 +2464,100 @@ class PeerNode {
 
     if (contact.isSelf || contact.chatType != 'dm') return;
 
+    final totalBytes = dataBytes.length;
     final hasDirect = _peers.containsKey(contact.id) || _udpPeers.containsKey(contact.id);
-    final fileKey = CryptoPrimitives.randomBytes(32);
-    final tmpPlain = File(
-      '${store.mediaDir.path}${Platform.pathSeparator}.xfer_$msgId.tmp',
+    final routeLabel = hasDirect ? 'Direct' : 'Blind Relay';
+
+    transferEngine.updateUploadProgress(
+      msgId: msgId,
+      bytesSent: (totalBytes * 0.15).floor(),
+      totalBytes: totalBytes,
+      completedChunks: 0,
+      totalChunks: 1,
+      routeLabel: routeLabel,
+      state: TransferState.running,
     );
+
     try {
-      await tmpPlain.writeAsBytes(dataBytes, flush: false);
+      // Encode JSON + base64 on background Isolate (static helper: zero `this` capture!)
+      final ptBytes = await _encodeFilePayloadInIsolate(
+        msgId: msgId,
+        senderName: me.displayName,
+        senderPort: listenPort,
+        fileName: fileName,
+        mime: mime,
+        kind: kind,
+        caption: caption,
+        durSec: durSec,
+        dataBytes: dataBytes,
+        ts: ts,
+      );
       if (_canceledMsgIds.contains(msgId)) return;
 
-      final streamedOk = await transferEngine.sendFileStreaming(
+      transferEngine.updateUploadProgress(
         msgId: msgId,
-        file: tmpPlain,
-        fileKey32: fileKey,
-        routeCount: hasDirect ? 1 : (relay.connectedCount > 0 ? relay.connectedCount : 1),
-        preferDirectRoute: hasDirect,
-        uploadChunk: (chunk, routeIdx) async {
-          if (_canceledMsgIds.contains(msgId)) return false;
-          // Chunk progress tracked accurately; actual wire delivery happens on final frame
-          return true;
-        },
+        bytesSent: (totalBytes * 0.25).floor(),
+        totalBytes: totalBytes,
+        completedChunks: 0,
+        totalChunks: 1,
+        routeLabel: routeLabel,
+        state: TransferState.running,
       );
-      if (!streamedOk || _canceledMsgIds.contains(msgId)) return;
 
-      // Deliver sealed envelope without blocking UI
-      final payload = <String, dynamic>{
-        't': 'file',
-        'id': msgId,
-        'name': me.displayName,
-        'port': listenPort,
-        'fname': fileName,
-        'mime': mime,
-        'kind': kind,
-        'body': caption,
-        'dur': durSec,
-        'data': base64.encode(dataBytes),
-        'ts': ts,
-      };
       final wire = _sealSmart(
         Pc3Engine.fromHex(contact.pubHex),
         3,
-        Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+        ptBytes,
       );
       if (_canceledMsgIds.contains(msgId)) return;
+
       final ok = await _deliverMultiPath(
         contact,
         framePersian,
         Uint8List.fromList(utf8.encode(wire)),
         ackMsgId: msgId,
+        onChunkProgress: (sentChunks, totalChunks) {
+          if (_canceledMsgIds.contains(msgId)) return;
+          // Real network upload maps 25% -> 90%; 100% is ONLY reached on real receiver ACK!
+          final frac = totalChunks <= 0 ? 0.90 : (0.25 + 0.65 * (sentChunks / totalChunks));
+          transferEngine.updateUploadProgress(
+            msgId: msgId,
+            bytesSent: (totalBytes * frac).floor().clamp(0, totalBytes),
+            totalBytes: totalBytes,
+            completedChunks: sentChunks,
+            totalChunks: totalChunks,
+            routeLabel: routeLabel,
+            state: TransferState.running,
+          );
+        },
       );
-      if (ok && !_canceledMsgIds.contains(msgId)) {
+      if (_canceledMsgIds.contains(msgId)) return;
+
+      if (ok) {
+        // Clear the clock icon (sent to peer/relay -> 1 tick ✓).
+        // Double ticks (✓✓) and 100% progress ONLY happen when receiver device ACKs!
         store.markDelivered(msgId);
+        final msgIdx = store.messages.indexWhere((m) => m.id == msgId);
+        final alreadyAcked = msgIdx >= 0 && store.messages[msgIdx].acked;
+        if (alreadyAcked) {
+          transferEngine.markReceiverAcked(msgId);
+        } else {
+          transferEngine.markWaitingForPeer(msgId, routeLabel: routeLabel);
+        }
+      } else {
+        transferEngine.markFailed(
+          msgId,
+          error: store.prefs.language == 'fa'
+              ? 'ارسال ناموفق؛ دوباره تلاش کنید'
+              : 'Delivery failed; tap to retry',
+        );
+      }
+      onMessageUpdated?.call(contact.id);
+    } catch (e) {
+      if (!_canceledMsgIds.contains(msgId)) {
+        transferEngine.markFailed(msgId, error: '$e');
         onMessageUpdated?.call(contact.id);
       }
-    } finally {
-      try {
-        if (await tmpPlain.exists()) await tmpPlain.delete();
-      } catch (_) {}
     }
   }
 
@@ -2409,9 +2685,11 @@ class PeerNode {
     final me = store.me;
     if (me == null) return;
     for (final c in List<ContactRecord>.from(store.contacts)) {
-      if (c.isSelf) continue;
+      if (c.isSelf || c.chatType != 'dm') continue;
+      final pub = Pc3Engine.fromHex(c.pubHex);
+      if (pub.length != 32) continue;
       final wire = _sealSmart(
-        Pc3Engine.fromHex(c.pubHex),
+        pub,
         1,
         Uint8List.fromList(
           utf8.encode(

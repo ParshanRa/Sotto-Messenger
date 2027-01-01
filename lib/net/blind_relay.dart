@@ -34,7 +34,8 @@ class BlindRelay {
   ];
 
   static const int _relayEventKind = 1059;
-  static const int _chunkMaxChars = 16000;
+  static const int _chunkMaxChars = 32000;
+  static const int _maxRelayChunks = 512;
 
   final List<_RelaySlot> _slots = [];
   final Set<String> _seenEvents = {};
@@ -218,7 +219,7 @@ class BlindRelay {
             'kinds': [_relayEventKind],
             '#p': [_myMailboxTag],
             'since': since,
-            'limit': 120,
+            'limit': 400,
           },
         ]);
         ws.add(sub);
@@ -283,12 +284,12 @@ class BlindRelay {
     final cid = content.substring(4, c1);
     final idx = int.tryParse(content.substring(c1 + 1, c2));
     final total = int.tryParse(content.substring(c2 + 1, c3));
-    if (idx == null || total == null || total < 1 || total > 64 || idx < 0 || idx >= total) {
+    if (idx == null || total == null || total < 1 || total > _maxRelayChunks || idx < 0 || idx >= total) {
       return null;
     }
     final slice = content.substring(c3 + 1);
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (_chunks.length > 32) {
+    if (_chunks.length > 128) {
       _chunks.removeWhere((_, g) => now - g.createdMs > 300000);
     }
     final g = _chunks.putIfAbsent(cid, () => _ChunkGroup(total, now));
@@ -306,6 +307,7 @@ class BlindRelay {
     Uint8List targetPub32,
     String opaqueWireText, {
     int timeoutMs = 3500,
+    void Function(int sentChunks, int totalChunks)? onChunkProgress,
   }) {
     if (!enabled || !_running || targetPub32.length != 32 || opaqueWireText.isEmpty) {
       return Future.value(false);
@@ -314,6 +316,7 @@ class BlindRelay {
       computeBlindMailboxTag(targetPub32),
       opaqueWireText,
       timeoutMs: timeoutMs,
+      onChunkProgress: onChunkProgress,
     );
   }
 
@@ -321,6 +324,7 @@ class BlindRelay {
     String blindTagHex64,
     String opaqueWireText, {
     int timeoutMs = 3500,
+    void Function(int sentChunks, int totalChunks)? onChunkProgress,
   }) async {
     if (!enabled || !_running || blindTagHex64.length != 64 || opaqueWireText.isEmpty) {
       return false;
@@ -334,20 +338,41 @@ class BlindRelay {
     if (live.isEmpty) return false;
 
     if (opaqueWireText.length <= _chunkMaxChars) {
-      return _publishSingleEvent(live, blindTagHex64, opaqueWireText, timeoutMs);
+      final ok = await _publishSingleEvent(live, blindTagHex64, opaqueWireText, timeoutMs);
+      if (ok) onChunkProgress?.call(1, 1);
+      return ok;
     }
     final total = (opaqueWireText.length + _chunkMaxChars - 1) ~/ _chunkMaxChars;
-    if (total > 64) return false;
+    if (total > _maxRelayChunks) return false;
     final cid = CryptoPrimitives.toHex(CryptoPrimitives.randomBytes(4));
-    for (var idx = 0; idx < total; idx++) {
-      final start = idx * _chunkMaxChars;
-      final end = (start + _chunkMaxChars < opaqueWireText.length)
-          ? start + _chunkMaxChars
-          : opaqueWireText.length;
-      final chunkStr = '~C4:$cid:$idx:$total:${opaqueWireText.substring(start, end)}';
-      var ok = await _publishSingleEvent(live, blindTagHex64, chunkStr, timeoutMs);
-      if (!ok) ok = await _publishSingleEvent(live, blindTagHex64, chunkStr, timeoutMs);
-      if (!ok) return false;
+    var completed = 0;
+    const batchSize = 4;
+    for (var base = 0; base < total; base += batchSize) {
+      final endIdx = (base + batchSize < total) ? base + batchSize : total;
+      final futures = <Future<bool>>[];
+      for (var idx = base; idx < endIdx; idx++) {
+        final start = idx * _chunkMaxChars;
+        final end = (start + _chunkMaxChars < opaqueWireText.length)
+            ? start + _chunkMaxChars
+            : opaqueWireText.length;
+        final chunkStr = '~C4:$cid:$idx:$total:${opaqueWireText.substring(start, end)}';
+        futures.add(() async {
+          var ok = await _publishSingleEvent(live, blindTagHex64, chunkStr, timeoutMs);
+          if (!ok) {
+            live = _slots.where((s) => s.connected && s.socket != null).toList();
+            if (live.isNotEmpty) {
+              ok = await _publishSingleEvent(live, blindTagHex64, chunkStr, timeoutMs);
+            }
+          }
+          if (ok) {
+            completed++;
+            onChunkProgress?.call(completed, total);
+          }
+          return ok;
+        }());
+      }
+      final results = await Future.wait(futures);
+      if (results.any((r) => !r)) return false;
     }
     return true;
   }

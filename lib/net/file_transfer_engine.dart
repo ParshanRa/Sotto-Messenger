@@ -8,7 +8,15 @@ import '../crypto/sha.dart';
 
 enum TransferDirection { upload, download }
 
-enum TransferState { queued, running, paused, completed, cancelled, failed }
+enum TransferState {
+  queued,
+  running,
+  waitingForPeer,
+  paused,
+  completed,
+  cancelled,
+  failed,
+}
 
 enum ImageQualityPreset {
   fast, // Smaller & fastest (~55% quality / aggressive downscale)
@@ -42,13 +50,27 @@ class TransferProgress {
     this.error = '',
   });
 
-  double get fraction => totalBytes <= 0
-      ? 0.0
-      : (bytesTransferred / totalBytes).clamp(0.0, 1.0);
+  double get fraction {
+    if (state == TransferState.completed) return 1.0;
+    final raw = totalBytes <= 0
+        ? 0.0
+        : (bytesTransferred / totalBytes).clamp(0.0, 1.0);
+    if (state == TransferState.waitingForPeer) {
+      return raw > 0.95 ? 0.95 : (raw < 0.90 ? 0.95 : raw);
+    }
+    return raw;
+  }
 
-  int get percent => (fraction * 100).round().clamp(0, 100);
+  int get percent {
+    if (state == TransferState.completed) return 100;
+    if (state == TransferState.waitingForPeer) return 95;
+    return (fraction * 100).round().clamp(0, 99);
+  }
 
-  bool get isActive => state == TransferState.running || state == TransferState.queued;
+  bool get isActive =>
+      state == TransferState.running ||
+      state == TransferState.queued ||
+      state == TransferState.waitingForPeer;
 
   static String formatBytes(int bytes, {required bool isFa}) {
     if (bytes < 1024) return isFa ? '$bytes بایت' : '$bytes B';
@@ -478,6 +500,92 @@ class StreamingFileTransferEngine {
       error: 'Connection interrupted; ready to resume',
     );
     return false;
+  }
+
+  /// Registers or updates an upload progress notifier for an outgoing file/photo/voice bubble.
+  ValueNotifier<TransferProgress> updateUploadProgress({
+    required String msgId,
+    required int bytesSent,
+    required int totalBytes,
+    required int completedChunks,
+    required int totalChunks,
+    String routeLabel = '',
+    TransferState state = TransferState.running,
+    String error = '',
+  }) {
+    final safeTotal = totalBytes < 0 ? 0 : totalBytes;
+    final n = _notifiers.putIfAbsent(
+      msgId,
+      () => ValueNotifier<TransferProgress>(
+        TransferProgress(
+          msgId: msgId,
+          direction: TransferDirection.upload,
+          state: state,
+          bytesTransferred: bytesSent.clamp(0, safeTotal),
+          totalBytes: safeTotal,
+          completedChunks: completedChunks,
+          totalChunks: totalChunks < 1 ? 1 : totalChunks,
+          routeLabel: routeLabel,
+          error: error,
+        ),
+      ),
+    );
+    n.value = TransferProgress(
+      msgId: msgId,
+      direction: TransferDirection.upload,
+      state: state,
+      bytesTransferred: bytesSent.clamp(0, safeTotal),
+      totalBytes: safeTotal,
+      completedChunks: completedChunks,
+      totalChunks: totalChunks < 1 ? 1 : totalChunks,
+      routeLabel: routeLabel.isNotEmpty ? routeLabel : n.value.routeLabel,
+      error: error,
+    );
+    return n;
+  }
+
+  /// Marks upload as accepted by the network/blind-relay, waiting for the
+  /// receiver device's real delivery ACK. Progress is capped at 95% (never 100%).
+  void markWaitingForPeer(String msgId, {String routeLabel = ''}) {
+    final n = _notifiers[msgId];
+    if (n == null) return;
+    if (n.value.state == TransferState.completed ||
+        n.value.state == TransferState.cancelled) {
+      return;
+    }
+    final capBytes = (n.value.totalBytes * 0.95).floor();
+    n.value = n.value.copyWith(
+      state: TransferState.waitingForPeer,
+      bytesTransferred: capBytes,
+      routeLabel: routeLabel.isNotEmpty ? routeLabel : n.value.routeLabel,
+      error: '',
+    );
+  }
+
+  /// Marks transfer 100% completed ONLY when the receiver's device sends a real ACK.
+  void markReceiverAcked(String msgId) {
+    final n = _notifiers[msgId];
+    if (n == null) return;
+    n.value = n.value.copyWith(
+      state: TransferState.completed,
+      bytesTransferred: n.value.totalBytes,
+      completedChunks: n.value.totalChunks,
+      error: '',
+    );
+  }
+
+  /// Marks transfer as failed with a clear retryable status (never a stuck clock).
+  void markFailed(String msgId, {String error = ''}) {
+    final n = _notifiers[msgId];
+    if (n == null) return;
+    if (n.value.state == TransferState.completed ||
+        n.value.state == TransferState.cancelled) {
+      return;
+    }
+    n.value = n.value.copyWith(
+      state: TransferState.failed,
+      error: error,
+    );
   }
 
   /// Immediately cancels an active upload, stops all workers, and sets state to [TransferState.cancelled]

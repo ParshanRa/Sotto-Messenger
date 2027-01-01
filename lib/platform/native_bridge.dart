@@ -132,6 +132,35 @@ class SottoNativeBridge {
     }
   }
 
+  static Future<void> showMessageNotification({
+    required String peerId,
+    required String title,
+    required String body,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('showMessageNotification', {
+        'peerId': peerId,
+        'title': title,
+        'body': body,
+      });
+    } catch (_) {}
+  }
+
+  static Future<void> clearNotification(String peerId) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('clearNotification', {'peerId': peerId});
+    } catch (_) {}
+  }
+
+  static Future<void> setBackgroundService({required bool enabled}) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('setBackgroundService', {'enabled': enabled});
+    } catch (_) {}
+  }
+
   static PickedMediaFile? _parsePicked(Map<Object?, Object?>? m) {
     if (m == null) return null;
     final bytes = m['bytes'];

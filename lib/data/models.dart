@@ -334,6 +334,7 @@ class UserPrefs {
   bool biometricUnlockEnabled;
   String dismissedUpdateTag;
   int remindUpdateAfterSec;
+  bool autoUpdateEnabled;
 
   UserPrefs({
     this.theme = 'light',
@@ -362,6 +363,7 @@ class UserPrefs {
     this.biometricUnlockEnabled = false,
     this.dismissedUpdateTag = '',
     this.remindUpdateAfterSec = 0,
+    this.autoUpdateEnabled = true,
   }) : lockAuxHex = lockAuxHex ?? CryptoPrimitives.toHex(CryptoPrimitives.randomBytes(64));
 
   Map<String, dynamic> toJson() => {
@@ -391,6 +393,7 @@ class UserPrefs {
         'bioLock': biometricUnlockEnabled,
         'updDismiss': dismissedUpdateTag,
         'updRemind': remindUpdateAfterSec,
+        'autoUpd': autoUpdateEnabled,
       };
 
   factory UserPrefs.fromJson(Map<String, dynamic>? p) {
@@ -425,6 +428,7 @@ class UserPrefs {
       biometricUnlockEnabled: (p['bioLock'] as bool?) ?? false,
       dismissedUpdateTag: (p['updDismiss'] as String?) ?? '',
       remindUpdateAfterSec: (p['updRemind'] as num?)?.toInt() ?? 0,
+      autoUpdateEnabled: (p['autoUpd'] as bool?) ?? true,
     );
   }
 }

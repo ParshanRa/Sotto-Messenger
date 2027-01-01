@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../data/local_store.dart';
 import '../data/models.dart';
 import '../net/peer_node.dart';
+import '../platform/native_bridge.dart';
 import 'l10n.dart';
 import 'sotto_theme.dart';
 
@@ -57,6 +58,7 @@ class AppController extends ChangeNotifier {
   final bool _autoStartNetwork;
 
   bool isLocked;
+  bool isAppInBackground = false;
   CallUiState callState = const CallUiState();
   Timer? _callTimer;
   int callElapsedSec = 0;
@@ -64,7 +66,7 @@ class AppController extends ChangeNotifier {
   AppController._internal(this.store, this.node, {bool autoStartNetwork = true})
       : _autoStartNetwork = autoStartNetwork,
         isLocked = store.hasIdentity && store.hasLockPin {
-    node.onMessageReceived = (_) => notifyListeners();
+    node.onMessageReceived = _handleIncomingMessage;
     node.onMessageUpdated = (_) => notifyListeners();
     node.onContactAdded = (_) => notifyListeners();
     node.onPeerDiscovered = (_) => notifyListeners();
@@ -73,6 +75,35 @@ class AppController extends ChangeNotifier {
     if (autoStartNetwork) {
       unawaited(node.start());
     }
+  }
+
+  void setAppInBackground(bool inBackground) {
+    isAppInBackground = inBackground;
+    node.relay.backgroundMode = inBackground;
+    if (store.hasIdentity) {
+      unawaited(SottoNativeBridge.setBackgroundService(enabled: true));
+    }
+  }
+
+  void _handleIncomingMessage(MessageRecord m) {
+    if (!m.fromMe && (isAppInBackground || node.activeChatPeerId != m.peerId)) {
+      final c = store.findContact(m.peerId);
+      final title = (c != null && c.name.isNotEmpty) ? c.name : tr('پیام جدید', 'New message');
+      final preview = switch (m.kind) {
+        'image' => tr('📷 تصویر', '📷 Photo'),
+        'voice' => tr('🎤 یادداشت صوتی', '🎤 Voice note'),
+        'file' => tr('📎 فایل: ${m.fileName}', '📎 File: ${m.fileName}'),
+        _ => m.body.isNotEmpty ? m.body : tr('پیام جدید', 'New message'),
+      };
+      unawaited(
+        SottoNativeBridge.showMessageNotification(
+          peerId: m.peerId,
+          title: title,
+          body: preview,
+        ),
+      );
+    }
+    notifyListeners();
   }
 
   factory AppController.create({Directory? baseDir, bool autoStartNetwork = true}) {
@@ -138,11 +169,12 @@ class AppController extends ChangeNotifier {
     node.activeChatPeerId = peerId;
     if (peerId != null) {
       store.clearUnread(peerId);
+      unawaited(SottoNativeBridge.clearNotification(peerId));
       final c = store.findContact(peerId);
-      if (c != null && !c.isSelf) {
+      if (c != null && !c.isSelf && c.chatType == 'dm') {
         node.sendReadReceipt(peerId, all: true);
       }
-      notifyListeners();
+      scheduleMicrotask(notifyListeners);
     }
   }
 

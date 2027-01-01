@@ -877,6 +877,7 @@ class _ChatScreenState extends State<ChatScreen> {
       return const SizedBox.shrink();
     }
 
+    final isGroup = c.chatType == 'group';
     final displayName = L10n.contactName(c, ctrl.lang);
     final allMsgs = ctrl.store.getMessages(c.id);
     final msgs = _searchQuery.isEmpty
@@ -886,20 +887,25 @@ class _ChatScreenState extends State<ChatScreen> {
                 m.body.toLowerCase().contains(_searchQuery.toLowerCase()) ||
                 m.fileName.toLowerCase().contains(_searchQuery.toLowerCase()))
             .toList();
-    final online = ctrl.node.isPeerOnline(c.id);
-    final typing = ctrl.node.isPeerTyping(c.id);
+    final online = !isGroup && ctrl.node.isPeerOnline(c.id);
+    final typing = !isGroup && ctrl.node.isPeerTyping(c.id);
     MessageRecord? pinnedMsg;
     for (final m in allMsgs) {
       if (m.pinned) pinnedMsg = m;
     }
 
-    final subText = c.isSelf
-        ? ctrl.tr('یادداشت‌های رمزنگاری‌شدهٔ محلی', 'Encrypted local notes')
-        : typing
-            ? ctrl.tr('در حال نوشتن...', 'typing...')
-            : online
-                ? ctrl.tr('آنلاین', 'Online')
-                : L10n.formatLastSeen(c.lastSeen, ctrl.lang);
+    final subText = isGroup
+        ? ctrl.tr(
+            '${c.groupMemberPubHexes.isEmpty ? 1 : c.groupMemberPubHexes.length} عضو · گروه رمزنگاری‌شده',
+            '${c.groupMemberPubHexes.isEmpty ? 1 : c.groupMemberPubHexes.length} member(s) · Encrypted group',
+          )
+        : c.isSelf
+            ? ctrl.tr('یادداشت‌های رمزنگاری‌شدهٔ محلی', 'Encrypted local notes')
+            : typing
+                ? ctrl.tr('در حال نوشتن...', 'typing...')
+                : online
+                    ? ctrl.tr('آنلاین', 'Online')
+                    : L10n.formatLastSeen(c.lastSeen, ctrl.lang);
 
     final hasText = _inputCtrl.text.trim().isNotEmpty;
 
@@ -1029,7 +1035,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         ),
                       ),
                     ),
-                    if (!c.isSelf)
+                    if (!c.isSelf && !isGroup)
                       IconButton(
                         tooltip: ctrl.tr('تماس صوتی', 'Voice call'),
                         onPressed: () => ctrl.startOutgoingCall(c),
@@ -1158,15 +1164,20 @@ class _ChatScreenState extends State<ChatScreen> {
                         child: Text(
                           _searchQuery.isNotEmpty
                               ? ctrl.tr('پیامی با این عبارت پیدا نشد.', 'No matching messages.')
-                              : c.pc4.hasPeerPqEk
+                              : isGroup
                                   ? ctrl.tr(
-                                      'امنیت پساکوانتومی ML-KEM-768 + X25519 فعال است.',
-                                      'Post-Quantum ML-KEM-768 + X25519 encryption ready.',
+                                      'گروه آمادهٔ گفتگو است · اولین پیام را بفرستید.',
+                                      'Group is ready · Send the first message.',
                                     )
-                                  : ctrl.tr(
-                                      'پیام‌ها به‌صورت سرتاسری روی دستگاه شما رمزگذاری می‌شوند.',
-                                      'Messages are end-to-end encrypted directly between peers.',
-                                    ),
+                                  : c.pc4.hasPeerPqEk
+                                      ? ctrl.tr(
+                                          'امنیت پساکوانتومی ML-KEM-768 + X25519 فعال است.',
+                                          'Post-Quantum ML-KEM-768 + X25519 encryption ready.',
+                                        )
+                                      : ctrl.tr(
+                                          'پیام‌ها به‌صورت سرتاسری روی دستگاه شما رمزگذاری می‌شوند.',
+                                          'Messages are end-to-end encrypted directly between peers.',
+                                        ),
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 12.5, color: pal.muted),
                         ),
@@ -1804,38 +1815,46 @@ class _EditorialMessageBubble extends StatelessWidget {
                       onImageTap: onImageTap,
                     )
                   else if (msg.kind == 'voice')
-                    InkWell(
-                      onTap: () {
-                        if (msg.localPath.isEmpty) return;
-                        final b = ctrl.store.readMediaBytes(msg.localPath);
-                        if (b != null && b.isNotEmpty) {
-                          final ext = msg.fileName.toLowerCase().endsWith('.wav') ? 'wav' : 'm4a';
-                          unawaited(SottoNativeBridge.playAudioBytes(b, ext: ext));
-                        }
-                      },
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.play_circle_outline_rounded, color: fg, size: 28),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        InkWell(
+                          onTap: () {
+                            if (msg.localPath.isEmpty) return;
+                            final b = ctrl.store.readMediaBytes(msg.localPath);
+                            if (b != null && b.isNotEmpty) {
+                              final ext = msg.fileName.toLowerCase().endsWith('.wav') ? 'wav' : 'm4a';
+                              unawaited(SottoNativeBridge.playAudioBytes(b, ext: ext));
+                            }
+                          },
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                msg.fileName.isNotEmpty && !msg.fileName.startsWith('voice_')
-                                    ? msg.fileName
-                                    : ctrl.tr('یادداشت صوتی', 'Voice note'),
-                                style: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w600),
+                              Icon(Icons.play_circle_outline_rounded, color: fg, size: 28),
+                              const SizedBox(width: 8),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    msg.fileName.isNotEmpty && !msg.fileName.startsWith('voice_')
+                                        ? msg.fileName
+                                        : ctrl.tr('یادداشت صوتی', 'Voice note'),
+                                    style: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w600),
+                                  ),
+                                  if (msg.durationSec > 0)
+                                    Text(
+                                      '${msg.durationSec}s',
+                                      style: TextStyle(color: subFg, fontSize: 11),
+                                    ),
+                                ],
                               ),
-                              if (msg.durationSec > 0)
-                                Text(
-                                  '${msg.durationSec}s',
-                                  style: TextStyle(color: subFg, fontSize: 11),
-                                ),
                             ],
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 6),
+                        _TransferProgressOverlay(msg: msg, ctrl: ctrl, pal: pal),
+                      ],
                     )
                   else if (msg.kind == 'file')
                     _FileBubbleWithProgress(
@@ -1943,7 +1962,19 @@ class _TransferProgressOverlay extends StatelessWidget {
       builder: (_, p, _) {
         if (p.state == TransferState.completed) return const SizedBox.shrink();
         final isFa = ctrl.lang == 'fa';
-        final isCancelled = p.state == TransferState.cancelled || p.state == TransferState.failed;
+        final isFailed = p.state == TransferState.failed;
+        final isCancelled = p.state == TransferState.cancelled || isFailed;
+        final isWaitingPeer = p.state == TransferState.waitingForPeer;
+        final titleText = isFailed
+            ? ctrl.tr('ارسال ناموفق', 'Failed')
+            : isCancelled
+                ? ctrl.tr('لغو شد', 'Cancelled')
+                : isWaitingPeer
+                    ? ctrl.tr('در انتظار گیرنده (${p.percent}%)', 'Waiting (${p.percent}%)')
+                    : '${p.percent}%';
+        final subText = isWaitingPeer
+            ? ctrl.tr('روی رله امن؛ تا رسیدن به گیرنده ۱۰۰٪ نمی‌شود', 'On blind relay; awaiting receiver')
+            : p.formatProgressText(isFa: isFa);
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
@@ -1962,7 +1993,7 @@ class _TransferProgressOverlay extends StatelessWidget {
                     CircularProgressIndicator(
                       value: isCancelled ? 0 : (p.fraction > 0 ? p.fraction : null),
                       strokeWidth: 3,
-                      color: Colors.white,
+                      color: isWaitingPeer ? Colors.amberAccent : Colors.white,
                       backgroundColor: Colors.white24,
                     ),
                     IconButton(
@@ -1984,6 +2015,7 @@ class _TransferProgressOverlay extends StatelessWidget {
                                   msg.kind,
                                   b,
                                   caption: msg.body,
+                                  durSec: msg.durationSec,
                                 );
                               }
                             }));
@@ -2001,25 +2033,27 @@ class _TransferProgressOverlay extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    isCancelled
-                        ? ctrl.tr('لغو شد', 'Cancelled')
-                        : '${p.percent}%',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      titleText,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                  Text(
-                    p.formatProgressText(isFa: isFa),
-                    style: const TextStyle(color: Colors.white70, fontSize: 11),
-                  ),
-                ],
+                    Text(
+                      subText,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white70, fontSize: 10.5),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -2090,7 +2124,29 @@ class _AsyncCachedImageBubbleState extends State<_AsyncCachedImageBubble> {
           if (b != null && b.isNotEmpty)
             GestureDetector(
               onTap: () => widget.onImageTap(b),
-              child: Image.memory(b, width: 220, fit: BoxFit.cover),
+              child: Image.memory(
+                b,
+                width: 220,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => Container(
+                  width: 220,
+                  height: 150,
+                  color: widget.pal.card,
+                  alignment: Alignment.center,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.broken_image_outlined, size: 32, color: widget.pal.muted),
+                      const SizedBox(height: 6),
+                      Text(
+                        widget.ctrl.tr('خطا در نمایش تصویر', 'Could not render image'),
+                        style: TextStyle(fontSize: 11.5, color: widget.pal.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             )
           else
             Container(

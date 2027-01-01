@@ -31,6 +31,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val REQ_PERM_CAMERA_PHOTO = 7201
         private const val REQ_PERM_CAMERA_QR = 7202
         private const val REQ_PERM_AUDIO = 7203
+        private const val REQ_PERM_NOTIF = 7204
     }
 
     private var pendingResult: MethodChannel.Result? = null
@@ -43,6 +44,18 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        SottoBackgroundService.ensureChannels(this)
+        SottoSyncJobService.schedule(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQ_PERM_NOTIF
+            )
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir.sotto.messenger/paths")
             .setMethodCallHandler { call, result ->
@@ -188,6 +201,30 @@ class MainActivity : FlutterFragmentActivity() {
                                 result.success(false)
                             }
                         }
+                    }
+
+                    "showMessageNotification" -> {
+                        val peerId = call.argument<String>("peerId") ?: ""
+                        val title = call.argument<String>("title") ?: "Sotto"
+                        val body = call.argument<String>("body") ?: ""
+                        SottoBackgroundService.showMessageNotification(this, peerId, title, body)
+                        result.success(true)
+                    }
+
+                    "clearNotification" -> {
+                        val peerId = call.argument<String>("peerId") ?: ""
+                        SottoBackgroundService.clearNotification(this, peerId)
+                        result.success(true)
+                    }
+
+                    "setBackgroundService" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        if (enabled) {
+                            SottoBackgroundService.start(this)
+                        } else {
+                            SottoBackgroundService.stop(this)
+                        }
+                        result.success(true)
                     }
 
                     else -> result.notImplemented()

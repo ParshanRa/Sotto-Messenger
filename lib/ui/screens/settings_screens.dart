@@ -1012,6 +1012,28 @@ class _AboutScreenState extends State<AboutScreen> {
                         ctrl.tr('به‌روزرسانی برنامه', 'App Updates'),
                         style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: pal.text),
                       ),
+                      const SizedBox(height: 6),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: ctrl.store.prefs.autoUpdateEnabled,
+                        title: Text(
+                          ctrl.tr('آپدیت خودکار', 'Auto-Update'),
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: pal.text),
+                        ),
+                        subtitle: Text(
+                          ctrl.tr(
+                            'بررسی، دانلود، تأیید SHA256SUMS و اجرای نصاب داخلی به‌صورت خودکار',
+                            'Automatically check, download, verify SHA256SUMS, and launch in-app installer',
+                          ),
+                          style: TextStyle(fontSize: 11.5, color: pal.muted),
+                        ),
+                        onChanged: (v) {
+                          ctrl.store.prefs.autoUpdateEnabled = v;
+                          ctrl.store.save();
+                          ctrl.refresh();
+                        },
+                      ),
                       const SizedBox(height: 4),
                       Text(
                         _updStatus ??

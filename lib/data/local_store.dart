@@ -748,9 +748,9 @@ class LocalStore {
     var changed = false;
     for (var i = 0; i < messages.length; i++) {
       final m = messages[i];
-      if (m.peerId == peerId &&
-          m.fromMe &&
-          (!m.delivered || !m.acked || !m.read)) {
+      // CRITICAL: Never promote un-acked messages (e.g. photo/voice still on relay
+      // or failed to reach receiver) to acked/read (double ticks ✓✓) on a bulk read!
+      if (m.peerId == peerId && m.fromMe && m.acked && !m.read) {
         messages[i] = m.copyWith(delivered: true, acked: true, read: true);
         changed = true;
       }

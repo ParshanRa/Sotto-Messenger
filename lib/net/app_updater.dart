@@ -46,7 +46,7 @@ class VerifiedUpdateFile {
 /// In-App GitHub Releases Updater with mandatory SHA256SUMS integrity verification
 /// and user-consented platform installation (Windows .exe, Android .apk, Linux .tar.gz).
 class AppUpdater {
-  static const String currentVersion = '1.3.1';
+  static const String currentVersion = '1.3.2';
   static const String repoOwner = 'ParshanRa';
   static const String repoName = 'Sotto-Messenger';
   static const String latestReleaseApiUrl =
@@ -220,6 +220,42 @@ class AppUpdater {
       sha256Hex: expectedHash,
       release: release,
     );
+  }
+
+  /// Runs the full Auto-Update flow ONLY when [autoUpdateEnabled] is `true`
+  /// and no active file transfer is in progress. Verifies `SHA256SUMS.txt` before
+  /// invoking [onInstallVerified] (never installs on mismatch or when disabled).
+  static Future<VerifiedUpdateFile?> runAutoUpdateIfEnabled({
+    required bool autoUpdateEnabled,
+    required Directory saveDir,
+    String currentVer = currentVersion,
+    String dismissedTag = '',
+    int remindAfterSec = 0,
+    bool isBusyTransferring = false,
+    String? platformOverride,
+    Future<Map<String, dynamic>> Function()? fetchJsonOverride,
+    Future<Uint8List> Function(String url)? downloadBytesOverride,
+    Future<void> Function(VerifiedUpdateFile verified)? onInstallVerified,
+  }) async {
+    if (!autoUpdateEnabled || isBusyTransferring) return null;
+    final rel = await checkForUpdate(
+      currentVer: currentVer,
+      dismissedTag: dismissedTag,
+      remindAfterSec: remindAfterSec,
+      manual: false,
+      platformOverride: platformOverride,
+      fetchJsonOverride: fetchJsonOverride,
+    );
+    if (rel == null) return null;
+    final verified = await downloadAndVerify(
+      release: rel,
+      saveDir: saveDir,
+      downloadBytesOverride: downloadBytesOverride,
+    );
+    if (onInstallVerified != null) {
+      await onInstallVerified(verified);
+    }
+    return verified;
   }
 
   /// Launches the verified installer on Windows/Android or returns install guidance on Linux.

@@ -271,18 +271,16 @@ jobs:
           generate_release_notes: true
           body: |
             ## فارسی
-            - ارسال سریع و بدون هنگ فایل و عکس با انتقال تکه‌ای در پس‌زمینه (Isolate) و انتخاب کیفیت عکس (سریع / متعادل / اصلی)
-            - پیشرفت دایره‌ای روی خود عکس و فایل با درصد دقیق و نمایش «X از Y مگابایت» بدون سنگین‌شدن لیست پیام‌ها
-            - لغو فوری ارسال (×)، حذف امن پیام در حال ارسال و ادامهٔ ارسال فایل سنگین بعد از قطع و وصل بدون شروع مجدد از صفر
-            - حذف یکپارچهٔ پیام مثل تلگرام با تیک «برای طرف مقابل هم حذف شود»
-            - منوی نگه‌داشتن پیام اسکرول‌پذیر و قابل دسترس در هر اندازه صفحه
-            - ساخت گروه دم‌دست از دکمهٔ + صفحهٔ اصلی، مدیریت ادمین‌ها (محافظت از سازندهٔ گروه) و افزودن عضو به گروه با سوتو آی‌دی
+            - رفع صفحه خاکستری خالی داخل گروه تازه‌ساخته و اصلاح ارسال/دریافت پیام‌های گروهی
+            - اینستالر داخل خود برنامه و آپدیت خودکار قابل خاموش‌کردن در تنظیمات (با بررسی اجباری SHA256SUMS پیش از نصب)
+            - پیشرفت واقعی ارسال عکس و ویس (سقف ۹۵٪ در انتظار گیرنده روی رلهٔ نابینا) و نمایش دو تیک (✓✓) و ۱۰۰٪ فقط پس از تأیید تحویل واقعی از دستگاه گیرنده
+            - رفع کرش و نمایش‌ندادن عکس و ویس رسیده در گوشی گیرنده (اصلاح بافر TCP چندتکه، رفع پرشدن vault با wireText، و افزایش ظرفیت رلهٔ نابینا)
+            - نوتیفیکیشن پیام تازه وقتی برنامه بسته یا در پس‌زمینه است با سرویس بومی بدون سرور مرکزی (بدون FCM و بدون افشای متادیتا روی رله‌ها)
 
             ## English
-            - Fast, freeze-free photo and file transfers using background-Isolate chunked streaming and selectable image quality presets (Fast / Balanced / Original)
-            - Telegram-style circular progress ring directly on photo/file bubbles with exact percentage and MB transferred without rebuilding the full chat list
-            - Instant transfer cancellation (×), safe deletion of in-flight uploads, and resumable large-file transfers across disconnects
-            - Unified Telegram-style message deletion with an "Also delete for peer" checkbox
-            - Scrollable long-press message action menu accessible on all screen sizes
-            - Easy group creation from the main screen `+` button, WhatsApp-style group admin roles (creator protection), and adding members directly by Sotto ID
+            - Fixed the solid grey empty screen inside newly created groups and hardened group messaging
+            - In-app installer and toggleable Auto-Update in Settings (with mandatory SHA256SUMS verification before installation)
+            - Real photo & voice delivery progress (capped at 95% waiting for recipient on blind relays) — 100% completion and double ticks (✓✓) now appear strictly after real receiver device ACK
+            - Fixed receiver crash and missing photo/voice display on the recipient device (fixed multi-packet TCP framing buffer, eliminated vault wireText bloat, and raised blind relay chunk capacity)
+            - Background message notifications when the app is closed or backgrounded using a zero-server native Android sync service (no FCM, zero metadata leaked to relays)
           files: release-assets/*

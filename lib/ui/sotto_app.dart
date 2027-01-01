@@ -38,7 +38,7 @@ class SottoApp extends StatefulWidget {
   State<SottoApp> createState() => _SottoAppState();
 }
 
-class _SottoAppState extends State<SottoApp> {
+class _SottoAppState extends State<SottoApp> with WidgetsBindingObserver {
   _SideView _sideView = _SideView.chats;
   String? _activePeerId;
   bool _showContactDrawer = false;
@@ -48,27 +48,47 @@ class _SottoAppState extends State<SottoApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.ctrl.addListener(_onChanged);
+    widget.ctrl.setAppInBackground(false);
     _scheduleNonIntrusiveUpdateCheck();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final inBg = state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden;
+    widget.ctrl.setAppInBackground(inBg);
   }
 
   void _scheduleNonIntrusiveUpdateCheck() {
     if (_updateCheckedOnce) return;
     _updateCheckedOnce = true;
-    // Only check in live runtime (skip during headless unit/widget tests)
+    // Only check in live runtime when Auto-Update is ON
     if (!widget.ctrl.store.hasIdentity || widget.ctrl.isLocked) return;
+    if (!widget.ctrl.store.prefs.autoUpdateEnabled) return;
     unawaited(() async {
       await Future<void>.delayed(const Duration(seconds: 4));
-      if (!mounted) return;
+      if (!mounted || !widget.ctrl.store.prefs.autoUpdateEnabled) return;
       try {
-        final rel = await AppUpdater.checkForUpdate(
+        final saveDir = Directory(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}sotto_updates',
+        );
+        await AppUpdater.runAutoUpdateIfEnabled(
+          autoUpdateEnabled: widget.ctrl.store.prefs.autoUpdateEnabled,
+          saveDir: saveDir,
           dismissedTag: widget.ctrl.store.prefs.dismissedUpdateTag,
           remindAfterSec: widget.ctrl.store.prefs.remindUpdateAfterSec,
-          manual: false,
+          onInstallVerified: (verified) async {
+            if (!mounted) return;
+            await AppUpdater.launchVerifiedInstaller(
+              verified,
+              isFa: widget.ctrl.lang == 'fa',
+            );
+          },
         );
-        if (mounted && rel != null) {
-          setState(() => _pendingUpdateBanner = rel);
-        }
       } catch (_) {}
     }());
   }
@@ -100,6 +120,7 @@ class _SottoAppState extends State<SottoApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.ctrl.removeListener(_onChanged);
     super.dispose();
   }
