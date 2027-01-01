@@ -1,12 +1,14 @@
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import '../crypto/aes_gcm.dart';
 import '../crypto/ml_kem_768.dart';
 import '../crypto/pc3_engine.dart';
 import '../crypto/pc4_engine.dart';
 import '../crypto/sha.dart';
+import '../crypto/sotto_id.dart';
 import 'models.dart';
 
 /// Encrypted local vault mirroring Android LocalStore.kt & Windows LocalStore.cs:
@@ -413,6 +415,140 @@ class LocalStore {
     return true;
   }
 
+  ContactRecord createGroupWithMembers(String name, List<String> memberIds) {
+    final myPub = me?.pubHex ?? '';
+    final rnd = CryptoPrimitives.toHex(CryptoPrimitives.randomBytes(20));
+    final cleanName = name.trim().isNotEmpty
+        ? name.trim()
+        : (prefs.language == 'fa' ? 'گروه جدید' : 'New Group');
+    final members = <String>{if (myPub.isNotEmpty) myPub, ...memberIds.where((m) => m.isNotEmpty)}.toList();
+    final c = ContactRecord(
+      id: 'grp_$rnd',
+      name: cleanName,
+      pubHex: rnd,
+      chatType: 'group',
+      groupCreatorPubHex: myPub,
+      groupAdminPubHexes: [if (myPub.isNotEmpty) myPub],
+      groupMemberPubHexes: members,
+      lastSeen: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
+    contacts.add(c);
+    save();
+    return c;
+  }
+
+  /// Only group admins can rename or edit group bio.
+  String? updateGroupInfo(String groupId, {String? name, String? bio}) {
+    final g = findContact(groupId);
+    final myPub = me?.pubHex ?? '';
+    if (g == null || g.chatType != 'group') return 'Group not found';
+    if (!g.isGroupAdmin(myPub)) {
+      return prefs.language == 'fa'
+          ? 'فقط ادمین گروه می‌تواند مشخصات گروه را تغییر دهد.'
+          : 'Only group admins can edit group info.';
+    }
+    if (name != null && name.trim().isNotEmpty) g.name = name.trim();
+    if (bio != null) g.bio = bio.trim();
+    save();
+    return null;
+  }
+
+  /// Admin adds a member by pubHex OR by Sotto ID (`sotto:...` v2 / `SOT-...` v1),
+  /// even if the user is not in the admin's contacts.
+  String? addGroupMemberById(String groupId, String rawMemberId) {
+    final g = findContact(groupId);
+    final myPub = me?.pubHex ?? '';
+    if (g == null || g.chatType != 'group') return 'Group not found';
+    if (!g.isGroupAdmin(myPub)) {
+      return prefs.language == 'fa'
+          ? 'فقط ادمین می‌تواند عضو جدید اضافه کند.'
+          : 'Only admins can add members.';
+    }
+    final clean = rawMemberId.trim();
+    if (clean.isEmpty) {
+      return prefs.language == 'fa' ? 'آی‌دی معتبر وارد کنید.' : 'Enter a valid ID.';
+    }
+    String resolvedId;
+    if (clean.toLowerCase().startsWith('sotto:')) {
+      try {
+        final v2 = SottoId.decodeV2(clean);
+        resolvedId = v2.fingerprint20Hex;
+      } on FormatException catch (e) {
+        return e.message;
+      }
+    } else if (SottoId.looksLike(clean)) {
+      final dec = SottoId.tryDecode(clean);
+      if (dec == null) {
+        return prefs.language == 'fa'
+            ? 'چک‌سام سوتو آی‌دی نامعتبر است.'
+            : 'Invalid Sotto ID checksum.';
+      }
+      resolvedId = dec.pubHex ?? dec.dhtHashHex ?? dec.keyHashHex ?? clean;
+    } else {
+      resolvedId = clean;
+    }
+    if (!g.groupMemberPubHexes.contains(resolvedId)) {
+      g.groupMemberPubHexes.add(resolvedId);
+      save();
+    }
+    return null;
+  }
+
+  String? removeGroupMember(String groupId, String memberId) {
+    final g = findContact(groupId);
+    final myPub = me?.pubHex ?? '';
+    if (g == null || g.chatType != 'group') return 'Group not found';
+    if (!g.isGroupAdmin(myPub)) {
+      return prefs.language == 'fa'
+          ? 'فقط ادمین می‌تواند عضو را حذف کند.'
+          : 'Only admins can remove members.';
+    }
+    if (g.isGroupCreator(memberId)) {
+      return prefs.language == 'fa'
+          ? 'سازندهٔ گروه قابل حذف نیست.'
+          : 'The group creator cannot be removed.';
+    }
+    g.groupMemberPubHexes.remove(memberId);
+    g.groupAdminPubHexes.remove(memberId);
+    save();
+    return null;
+  }
+
+  String? setGroupAdmin(String groupId, String memberId, {required bool makeAdmin}) {
+    final g = findContact(groupId);
+    final myPub = me?.pubHex ?? '';
+    if (g == null || g.chatType != 'group') return 'Group not found';
+    if (!g.isGroupAdmin(myPub)) {
+      return prefs.language == 'fa'
+          ? 'فقط ادمین می‌تواند سطح دسترسی تغییر دهد.'
+          : 'Only admins can manage admin roles.';
+    }
+    if (!makeAdmin && g.isGroupCreator(memberId)) {
+      return prefs.language == 'fa'
+          ? 'سازندهٔ گروه نمی‌تواند از ادمینی عزل شود.'
+          : 'The group creator cannot be demoted.';
+    }
+    if (makeAdmin) {
+      if (!g.groupMemberPubHexes.contains(memberId)) return 'Not a member';
+      if (!g.groupAdminPubHexes.contains(memberId)) {
+        g.groupAdminPubHexes.add(memberId);
+      }
+    } else {
+      g.groupAdminPubHexes.remove(memberId);
+    }
+    save();
+    return null;
+  }
+
+  void leaveGroup(String groupId) {
+    final g = findContact(groupId);
+    final myPub = me?.pubHex ?? '';
+    if (g == null || g.chatType != 'group') return;
+    g.groupMemberPubHexes.remove(myPub);
+    g.groupAdminPubHexes.remove(myPub);
+    deleteContact(groupId);
+  }
+
   ContactRecord createLocalGroupOrChannel(String name, String type) {
     final cleanType = type == 'channel' ? 'channel' : 'group';
     final rnd = CryptoPrimitives.toHex(CryptoPrimitives.randomBytes(32));
@@ -792,6 +928,61 @@ class LocalStore {
     final k = _vaultKey;
     if (k == null) return null;
     return CryptoPrimitives.hkdfSha256(k, _mediaSalt, _mediaInfo, 32);
+  }
+
+  /// Background-isolate media encryption + async disk write (zero UI jank).
+  Future<String> saveMediaFileAsync(String fileName, Uint8List bytes) async {
+    final safe = fileName
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+        .padRight(1)
+        .trim();
+    final name = safe.isEmpty ? 'file.bin' : (safe.length > 80 ? safe.substring(0, 80) : safe);
+    final path =
+        '${mediaDir.path}${Platform.pathSeparator}${DateTime.now().millisecondsSinceEpoch}_$name.senc';
+    final mk = _deriveMediaKey();
+    final salt = _mediaSalt;
+    final magic = _mediaMagic;
+    if (mk != null) {
+      final blob = await Isolate.run(() {
+        final nonce = CryptoPrimitives.randomBytes(12);
+        final ct = AesGcm.seal(mk, nonce, bytes, salt);
+        final out = Uint8List(4 + 12 + ct.length);
+        out.setRange(0, 4, magic);
+        out.setRange(4, 16, nonce);
+        out.setRange(16, out.length, ct);
+        return out;
+      });
+      await File(path).writeAsBytes(blob, flush: true);
+      return path;
+    }
+    await File(path).writeAsBytes(bytes, flush: true);
+    return path;
+  }
+
+  /// Background-isolate media decryption (never blocks Flutter UI frames).
+  Future<Uint8List?> readMediaBytesAsync(String localPath) async {
+    if (localPath.isEmpty) return null;
+    final f = File(localPath);
+    if (!await f.exists()) return null;
+    final raw = await f.readAsBytes();
+    if (raw.length >= 32 &&
+        raw[0] == _mediaMagic[0] &&
+        raw[1] == _mediaMagic[1] &&
+        raw[2] == _mediaMagic[2] &&
+        raw[3] == _mediaMagic[3]) {
+      final mk = _deriveMediaKey();
+      if (mk == null) return null;
+      final salt = _mediaSalt;
+      return Isolate.run(
+        () => AesGcm.open(
+          mk,
+          Uint8List.sublistView(raw, 4, 16),
+          Uint8List.sublistView(raw, 16),
+          salt,
+        ),
+      );
+    }
+    return raw;
   }
 
   String saveMediaFile(String fileName, Uint8List bytes) {

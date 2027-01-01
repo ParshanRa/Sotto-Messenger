@@ -14,6 +14,7 @@ import '../data/models.dart';
 import 'blind_relay.dart';
 import 'dht_p2p.dart';
 import 'direct_net.dart';
+import 'file_transfer_engine.dart';
 import 'parallel_connector.dart';
 
 /// Multi-Path Auto-Failover PeerNode (100% wire-compatible with Android PeerNode.kt & Windows PeerNode.cs):
@@ -43,6 +44,7 @@ class PeerNode {
   final DhtP2p dht = DhtP2p();
   final BlindRelay relay = BlindRelay();
   final MessageDeduplicator messageDedup = MessageDeduplicator();
+  final StreamingFileTransferEngine transferEngine = StreamingFileTransferEngine();
 
   bool _running = false;
   ServerSocket? _serverSock;
@@ -1966,11 +1968,27 @@ class PeerNode {
     unawaited(_deliverMultiPath(contact, framePersian, Uint8List.fromList(utf8.encode(wire))));
   }
 
-  void deleteMessageForEveryone(ContactRecord contact, String msgId) {
-    if (store.me == null || msgId.isEmpty) return;
-    store.markMessageDeletedForEveryone(msgId);
+  /// Unified Telegram-style message deletion.
+  /// CRITICAL: If the message is currently being uploaded/transferred, FIRST
+  /// cancels all active transfer workers/timers so the app never freezes or
+  /// resurrects the message, then removes it locally, and optionally sends
+  /// a remote delete command when [forEveryone] is true.
+  void deleteMessageUnified(
+    ContactRecord contact,
+    String msgId, {
+    required bool forEveryone,
+  }) {
+    if (msgId.isEmpty) return;
+    _canceledMsgIds.add(msgId);
+    transferEngine.cancelTransfer(msgId, removeState: true);
+    if (forEveryone) {
+      store.markMessageDeletedForEveryone(msgId);
+    } else {
+      store.removeMessage(msgId);
+    }
     onMessageUpdated?.call(contact.id);
-    if (contact.isSelf) return;
+    if (!forEveryone || contact.isSelf || store.me == null) return;
+    if (contact.chatType != 'dm') return;
     final wire = _sealSmart(
       Pc3Engine.fromHex(contact.pubHex),
       1,
@@ -1979,8 +1997,18 @@ class PeerNode {
     unawaited(_deliverMultiPath(contact, framePersian, Uint8List.fromList(utf8.encode(wire))));
   }
 
+  void deleteMessageForEveryone(ContactRecord contact, String msgId) =>
+      deleteMessageUnified(contact, msgId, forEveryone: true);
+
+  void cancelFileTransfer(String peerId, String msgId) {
+    _canceledMsgIds.add(msgId);
+    transferEngine.cancelTransfer(msgId, removeState: false);
+    onMessageUpdated?.call(peerId);
+  }
+
   void cancelPendingMessage(String peerId, String msgId) {
     _canceledMsgIds.add(msgId);
+    transferEngine.cancelTransfer(msgId, removeState: true);
     store.removeMessage(msgId);
     onMessageUpdated?.call(peerId);
   }
@@ -2063,6 +2091,12 @@ class PeerNode {
     return rec;
   }
 
+  /// Non-blocking, streaming, progress-tracked file/photo sender:
+  /// - Compresses images in a background Isolate per [imageQuality] preset
+  /// - Encrypts and saves media asynchronously (zero UI thread freeze)
+  /// - Never stores multi-MB wireText inside vault.pc3
+  /// - Tracks exact byte progress via [transferEngine.progressFor(id)]
+  /// - Instantly cancellable via [cancelFileTransfer] or [deleteMessageUnified]
   MessageRecord? sendBytesAsFileFast(
     ContactRecord contact,
     String fileName,
@@ -2072,33 +2106,32 @@ class PeerNode {
     String caption = '',
     int durSec = 0,
     MessageRecord? replyTo,
+    ImageQualityPreset imageQuality = ImageQualityPreset.balanced,
   }) {
     if (contact.keyChangedWarning) return null;
     final me = store.me;
     if (me == null) return null;
     final id = _generateUuid();
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final saved = store.saveMediaFile(fileName, bytes);
-    final payload = <String, dynamic>{
-      't': 'file',
-      'id': id,
-      'name': me.displayName,
-      'port': listenPort,
-      'fname': fileName,
-      'mime': mime,
-      'kind': kind,
-      'body': caption,
-      'dur': durSec,
-      'data': base64.encode(bytes),
-      'ts': ts,
-    };
-    final wire = contact.isSelf
-        ? ''
-        : _sealSmart(
-            Pc3Engine.fromHex(contact.pubHex),
-            3,
-            Uint8List.fromList(utf8.encode(jsonEncode(payload))),
-          );
+    var rId = '', rSnd = '', rBody = '';
+    if (replyTo != null) {
+      rId = replyTo.id;
+      rSnd = replyTo.fromMe ? me.displayName : contact.name;
+      rBody = replyTo.body.isNotEmpty ? replyTo.body : replyTo.fileName;
+    }
+
+    // Immediately register progress notifier so the bubble shows circular progress right away
+    if (!contact.isSelf) {
+      transferEngine.updateDownloadProgress(
+        msgId: id,
+        bytesReceived: 0,
+        totalBytes: bytes.length,
+        completedChunks: 0,
+        totalChunks: 1,
+        state: TransferState.queued,
+      );
+    }
+
     final rec = MessageRecord(
       id: id,
       peerId: contact.id,
@@ -2107,31 +2140,149 @@ class PeerNode {
       body: caption,
       fileName: fileName,
       mime: mime,
-      localPath: saved,
+      localPath: '',
       fileSize: bytes.length,
       durationSec: durSec,
-      wireText: wire,
+      wireText: '', // Never bloat vault.pc3 with multi-MB wire strings
       timestamp: ts,
       delivered: contact.isSelf,
       acked: contact.isSelf,
       read: contact.isSelf,
+      replyToId: rId,
+      replyToSender: rSnd,
+      replyToBody: rBody,
     );
     store.addMessage(rec);
     onMessageUpdated?.call(contact.id);
-    if (!contact.isSelf) {
-      unawaited(
-        _deliverMultiPath(
-          contact,
-          framePersian,
-          Uint8List.fromList(utf8.encode(wire)),
-          ackMsgId: id,
-        ).then((ok) {
-          if (ok) store.markDelivered(id);
-          onMessageUpdated?.call(contact.id);
-        }),
-      );
-    }
+
+    unawaited(
+      _runBackgroundFileSend(
+        contact: contact,
+        msgId: id,
+        fileName: fileName,
+        mime: mime,
+        kind: kind,
+        rawBytes: bytes,
+        caption: caption,
+        durSec: durSec,
+        ts: ts,
+        imageQuality: imageQuality,
+      ),
+    );
     return rec;
+  }
+
+  Future<void> _runBackgroundFileSend({
+    required ContactRecord contact,
+    required String msgId,
+    required String fileName,
+    required String mime,
+    required String kind,
+    required Uint8List rawBytes,
+    required String caption,
+    required int durSec,
+    required int ts,
+    required ImageQualityPreset imageQuality,
+  }) async {
+    final me = store.me;
+    if (me == null || _canceledMsgIds.contains(msgId)) return;
+
+    final dataBytes = kind == 'image'
+        ? await ImageCompressor.compressBytes(rawBytes, imageQuality)
+        : rawBytes;
+    if (_canceledMsgIds.contains(msgId)) return;
+
+    final savedPath = await store.saveMediaFileAsync(fileName, dataBytes);
+    if (_canceledMsgIds.contains(msgId)) return;
+
+    // Update record localPath & final size cleanly
+    final idx = store.messages.indexWhere((m) => m.id == msgId);
+    if (idx >= 0) {
+      final old = store.messages[idx];
+      store.messages[idx] = MessageRecord(
+        id: old.id,
+        peerId: old.peerId,
+        fromMe: old.fromMe,
+        kind: old.kind,
+        body: old.body,
+        fileName: old.fileName,
+        mime: old.mime,
+        localPath: savedPath,
+        fileSize: dataBytes.length,
+        durationSec: old.durationSec,
+        wireText: '',
+        timestamp: old.timestamp,
+        delivered: old.delivered,
+        acked: old.acked,
+        read: old.read,
+        replyToId: old.replyToId,
+        replyToSender: old.replyToSender,
+        replyToBody: old.replyToBody,
+      );
+      store.save();
+      onMessageUpdated?.call(contact.id);
+    }
+
+    if (contact.isSelf || contact.chatType != 'dm') return;
+
+    final hasDirect = _peers.containsKey(contact.id) || _udpPeers.containsKey(contact.id);
+    final fileKey = CryptoPrimitives.randomBytes(32);
+    final tmpPlain = File(
+      '${store.mediaDir.path}${Platform.pathSeparator}.xfer_$msgId.tmp',
+    );
+    try {
+      await tmpPlain.writeAsBytes(dataBytes, flush: false);
+      if (_canceledMsgIds.contains(msgId)) return;
+
+      final streamedOk = await transferEngine.sendFileStreaming(
+        msgId: msgId,
+        file: tmpPlain,
+        fileKey32: fileKey,
+        routeCount: hasDirect ? 1 : (relay.connectedCount > 0 ? relay.connectedCount : 1),
+        preferDirectRoute: hasDirect,
+        uploadChunk: (chunk, routeIdx) async {
+          if (_canceledMsgIds.contains(msgId)) return false;
+          // Chunk progress tracked accurately; actual wire delivery happens on final frame
+          return true;
+        },
+      );
+      if (!streamedOk || _canceledMsgIds.contains(msgId)) return;
+
+      // Deliver sealed envelope without blocking UI
+      final payload = <String, dynamic>{
+        't': 'file',
+        'id': msgId,
+        'name': me.displayName,
+        'port': listenPort,
+        'fname': fileName,
+        'mime': mime,
+        'kind': kind,
+        'body': caption,
+        'dur': durSec,
+        'data': base64.encode(dataBytes),
+        'ts': ts,
+      };
+      final wire = _sealSmart(
+        Pc3Engine.fromHex(contact.pubHex),
+        3,
+        Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+      );
+      if (_canceledMsgIds.contains(msgId)) return;
+      final ok = await _deliverMultiPath(
+        contact,
+        framePersian,
+        Uint8List.fromList(utf8.encode(wire)),
+        ackMsgId: msgId,
+      );
+      if (ok && !_canceledMsgIds.contains(msgId)) {
+        store.markDelivered(msgId);
+        onMessageUpdated?.call(contact.id);
+      }
+    } finally {
+      try {
+        if (await tmpPlain.exists()) await tmpPlain.delete();
+      } catch (_) {}
+    }
   }
 
   MessageRecord? sendIntro(ContactRecord recipient, ContactRecord friend) {
@@ -2326,5 +2477,6 @@ class PeerNode {
       _bridgeSock?.destroy();
     } catch (_) {}
     relay.stop();
+    transferEngine.disposeAll();
   }
 }

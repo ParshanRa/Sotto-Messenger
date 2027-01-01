@@ -31,14 +31,139 @@ class ContactProfileScreen extends StatelessWidget {
     if (c == null || me == null) return const SizedBox.shrink();
 
     final displayName = L10n.contactName(c, ctrl.lang);
-    final online = ctrl.node.isPeerOnline(c.id);
-    final words = c.isSelf
-        ? Pc3Engine.computeOwnWords(me.pubKey)
-        : Pc3Engine.computeSafetyWords(me.pubKey, Pc3Engine.fromHex(c.pubHex));
-    final pqFp = c.pc4.hasPeerPqEk
+    final isGroup = c.chatType == 'group';
+    final amAdmin = isGroup && c.isGroupAdmin(me.pubHex);
+    final online = !isGroup && ctrl.node.isPeerOnline(c.id);
+    final words = isGroup
+        ? const <String>[]
+        : (c.isSelf
+            ? Pc3Engine.computeOwnWords(me.pubKey)
+            : Pc3Engine.computeSafetyWords(me.pubKey, Pc3Engine.fromHex(c.pubHex)));
+    final pqFp = !isGroup && c.pc4.hasPeerPqEk
         ? Pc4Engine.pqKeyFingerprint(Pc3Engine.fromHex(c.pc4.peerPqEkHex))
         : '';
     final starredCount = ctrl.store.messages.where((m) => m.peerId == c.id && m.starred).length;
+
+    void showEditGroupDialog() {
+      final nameCtrl = TextEditingController(text: c.name);
+      final bioCtrl = TextEditingController(text: c.bio);
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: pal.surface,
+          title: Text(ctrl.tr('ویرایش مشخصات گروه', 'Edit Group Info')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: InputDecoration(labelText: ctrl.tr('نام گروه', 'Group Name')),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: bioCtrl,
+                maxLines: 2,
+                decoration: InputDecoration(labelText: ctrl.tr('توضیحات گروه', 'Group Description')),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(ctrl.tr('لغو', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () {
+                final err = ctrl.store.updateGroupInfo(
+                  c.id,
+                  name: nameCtrl.text,
+                  bio: bioCtrl.text,
+                );
+                Navigator.pop(ctx);
+                if (err != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+                } else {
+                  ctrl.refresh();
+                }
+              },
+              child: Text(ctrl.tr('ذخیره', 'Save')),
+            ),
+          ],
+        ),
+      );
+    }
+
+    void showAddGroupMemberDialog() {
+      final idCtrl = TextEditingController();
+      final dmContacts = ctrl.store.contacts
+          .where((x) => !x.isSelf && x.chatType == 'dm' && !c.groupMemberPubHexes.contains(x.pubHex))
+          .toList();
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: pal.surface,
+          title: Text(ctrl.tr('افزودن عضو به گروه', 'Add Group Member')),
+          content: SizedBox(
+            width: 340,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: idCtrl,
+                    decoration: InputDecoration(
+                      labelText: ctrl.tr('سوتو آی‌دی کاربر', 'Member Sotto ID'),
+                      hintText: 'sotto:... / SOT-...',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: pal.accent,
+                      foregroundColor: pal.onAccent,
+                    ),
+                    onPressed: () {
+                      final err = ctrl.store.addGroupMemberById(c.id, idCtrl.text);
+                      if (err != null) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+                      } else {
+                        ctrl.refresh();
+                        Navigator.pop(ctx);
+                      }
+                    },
+                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                    label: Text(ctrl.tr('افزودن با سوتو آی‌دی', 'Add by Sotto ID')),
+                  ),
+                  if (dmContacts.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    const Divider(),
+                    ...dmContacts.map(
+                      (peer) => ListTile(
+                        dense: true,
+                        title: Text(L10n.contactName(peer, ctrl.lang)),
+                        trailing: const Icon(Icons.add_circle_outline_rounded, size: 19),
+                        onTap: () {
+                          ctrl.store.addGroupMemberById(c.id, peer.pubHex);
+                          ctrl.refresh();
+                          Navigator.pop(ctx);
+                        },
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(ctrl.tr('بستن', 'Close')),
+            ),
+          ],
+        ),
+      );
+    }
 
     final content = Column(
       children: [
@@ -62,7 +187,9 @@ class ContactProfileScreen extends StatelessWidget {
               const SizedBox(width: 4),
               Expanded(
                 child: Text(
-                  ctrl.tr('اطلاعات مخاطب', 'Contact Info'),
+                  isGroup
+                      ? ctrl.tr('اطلاعات گروه', 'Group Info')
+                      : ctrl.tr('اطلاعات مخاطب', 'Contact Info'),
                   style: TextStyle(
                     fontSize: 16.5,
                     fontWeight: FontWeight.w700,
@@ -70,6 +197,12 @@ class ContactProfileScreen extends StatelessWidget {
                   ),
                 ),
               ),
+              if (isGroup && amAdmin)
+                IconButton(
+                  tooltip: ctrl.tr('ویرایش گروه', 'Edit group'),
+                  onPressed: showEditGroupDialog,
+                  icon: Icon(Icons.edit_outlined, color: pal.accent, size: 20),
+                ),
             ],
           ),
         ),
@@ -127,8 +260,118 @@ class ContactProfileScreen extends StatelessWidget {
               ],
               const SizedBox(height: 20),
 
-              // 4-Word Safety Words & PQ Fingerprint Card
-              Container(
+              // Group Members & Admin Management (WhatsApp style) OR 4-Word Safety Words (DM)
+              if (isGroup)
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: pal.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: pal.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.group_outlined, size: 19, color: pal.accent),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              ctrl.tr(
+                                'اعضای گروه (${c.groupMemberPubHexes.length})',
+                                'Group Members (${c.groupMemberPubHexes.length})',
+                              ),
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: pal.text,
+                              ),
+                            ),
+                          ),
+                          if (amAdmin)
+                            TextButton.icon(
+                              onPressed: showAddGroupMemberDialog,
+                              icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                              label: Text(ctrl.tr('افزودن عضو', 'Add')),
+                            ),
+                        ],
+                      ),
+                      const Divider(),
+                      ...c.groupMemberPubHexes.map((mId) {
+                        final isMe = mId == me.pubHex;
+                        final isCreator = c.isGroupCreator(mId);
+                        final isAdm = c.isGroupAdmin(mId);
+                        final matched = ctrl.store.contacts
+                            .where((x) => x.pubHex == mId || x.id == mId)
+                            .firstOrNull;
+                        final label = isMe
+                            ? '${me.displayName} (${ctrl.tr("شما", "You")})'
+                            : (matched != null
+                                ? L10n.contactName(matched, ctrl.lang)
+                                : '${mId.substring(0, mId.length > 10 ? 10 : mId.length)}…');
+                        final role = isCreator
+                            ? ctrl.tr('سازنده', 'Creator')
+                            : (isAdm ? ctrl.tr('ادمین', 'Admin') : ctrl.tr('عضو', 'Member'));
+                        return ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(label, style: TextStyle(fontSize: 13.5, color: pal.text)),
+                          subtitle: Text(
+                            role,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: isAdm ? pal.accent : pal.muted,
+                              fontWeight: isAdm ? FontWeight.w600 : FontWeight.w400,
+                            ),
+                          ),
+                          trailing: (amAdmin && !isCreator && !isMe)
+                              ? PopupMenuButton<String>(
+                                  onSelected: (act) {
+                                    String? err;
+                                    if (act == 'toggle_admin') {
+                                      err = ctrl.store.setGroupAdmin(
+                                        c.id,
+                                        mId,
+                                        makeAdmin: !isAdm,
+                                      );
+                                    } else if (act == 'remove') {
+                                      err = ctrl.store.removeGroupMember(c.id, mId);
+                                    }
+                                    if (err != null) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(SnackBar(content: Text(err)));
+                                    } else {
+                                      ctrl.refresh();
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                    PopupMenuItem(
+                                      value: 'toggle_admin',
+                                      child: Text(
+                                        isAdm
+                                            ? ctrl.tr('عزل از ادمینی', 'Remove Admin')
+                                            : ctrl.tr('ارتقا به ادمین', 'Make Admin'),
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'remove',
+                                      child: Text(
+                                        ctrl.tr('حذف از گروه', 'Remove from Group'),
+                                        style: TextStyle(color: pal.danger),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : null,
+                        );
+                      }),
+                    ],
+                  ),
+                )
+              else
+                Container(
                 margin: const EdgeInsets.symmetric(horizontal: 16),
                 padding: const EdgeInsets.all(15),
                 decoration: BoxDecoration(
@@ -317,7 +560,20 @@ class ContactProfileScreen extends StatelessWidget {
                   ctrl.refresh();
                 },
               ),
-              if (!c.isSelf)
+              if (isGroup)
+                EditorialNavRow(
+                  pal: pal,
+                  icon: Icons.exit_to_app_rounded,
+                  title: ctrl.tr('ترک گروه', 'Leave Group'),
+                  iconColor: pal.danger,
+                  titleColor: pal.danger,
+                  onTap: () {
+                    ctrl.store.leaveGroup(c.id);
+                    ctrl.refresh();
+                    onDeleted();
+                  },
+                )
+              else if (!c.isSelf)
                 EditorialNavRow(
                   pal: pal,
                   icon: Icons.delete_forever_outlined,

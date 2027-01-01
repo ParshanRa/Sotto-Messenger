@@ -48,7 +48,7 @@ class _ChatsPaneState extends State<ChatsPane> {
     final ctrl = widget.ctrl;
     final list = ctrl.store.contacts.where((c) {
       if (c.archived) return false;
-      if (c.chatType != 'dm') return false; // No Groups / Channels
+      if (c.chatType != 'dm' && c.chatType != 'group') return false;
       if (_filter == 'unread' && c.unread <= 0) return false;
       if (_filter == 'fav' && !c.favourite) return false;
       if (_filter == 'pinned' && !c.pinned) return false;
@@ -243,7 +243,7 @@ class _ChatsPaneState extends State<ChatsPane> {
                   shape: const CircleBorder(),
                   child: InkWell(
                     customBorder: const CircleBorder(),
-                    onTap: () => widget.onOpenConnectHub(0),
+                    onTap: widget.onOpenNewChat,
                     child: SizedBox(
                       width: 36,
                       height: 36,
@@ -637,6 +637,98 @@ class _NewChatPaneState extends State<NewChatPane> {
     super.dispose();
   }
 
+  void _showCreateGroupDialog() {
+    final ctrl = widget.ctrl;
+    final pal = ctrl.paletteFor(context);
+    final nameCtrl = TextEditingController();
+    final extraIdCtrl = TextEditingController();
+    final dmContacts = ctrl.store.contacts.where((c) => !c.isSelf && c.chatType == 'dm').toList();
+    final selectedPubs = <String>{};
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          backgroundColor: pal.surface,
+          title: Text(ctrl.tr('ساخت گروه جدید', 'New Group')),
+          content: SizedBox(
+            width: 340,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: ctrl.tr('نام گروه', 'Group Name'),
+                      hintText: ctrl.tr('مثلاً: تیم پروژه', 'e.g. Project Team'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: extraIdCtrl,
+                    decoration: InputDecoration(
+                      labelText: ctrl.tr('افزودن عضو با سوتو آی‌دی (اختیاری)', 'Add member by Sotto ID (optional)'),
+                      hintText: 'sotto:... / SOT-...',
+                    ),
+                  ),
+                  if (dmContacts.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      ctrl.tr('انتخاب اعضا از مخاطبین:', 'Select members from contacts:'),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: pal.muted),
+                    ),
+                    const SizedBox(height: 6),
+                    ...dmContacts.map((c) {
+                      final checked = selectedPubs.contains(c.pubHex);
+                      return CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: checked,
+                        title: Text(L10n.contactName(c, ctrl.lang)),
+                        onChanged: (v) => setDlg(() {
+                          if (v == true) {
+                            selectedPubs.add(c.pubHex);
+                          } else {
+                            selectedPubs.remove(c.pubHex);
+                          }
+                        }),
+                      );
+                    }),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(ctrl.tr('لغو', 'Cancel')),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: pal.accent,
+                foregroundColor: pal.onAccent,
+              ),
+              onPressed: () {
+                final g = ctrl.store.createGroupWithMembers(nameCtrl.text, selectedPubs.toList());
+                if (extraIdCtrl.text.trim().isNotEmpty) {
+                  ctrl.store.addGroupMemberById(g.id, extraIdCtrl.text.trim());
+                }
+                ctrl.refresh();
+                Navigator.pop(ctx);
+                widget.onSelectChat(g.id);
+              },
+              child: Text(ctrl.tr('ساخت گروه', 'Create Group')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.ctrl;
@@ -660,6 +752,11 @@ class _NewChatPaneState extends State<NewChatPane> {
             pal: pal,
             title: ctrl.tr('گفتگوی جدید', 'New Chat'),
             onBack: widget.onBack,
+            trailing: IconButton(
+              tooltip: ctrl.tr('افزودن مخاطب جدید', 'Add New Contact'),
+              onPressed: () => widget.onOpenConnectHub(0),
+              icon: Icon(Icons.person_add_alt_1_rounded, color: pal.accent, size: 21),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
@@ -677,9 +774,16 @@ class _NewChatPaneState extends State<NewChatPane> {
                 EditorialCircleActionRow(
                   pal: pal,
                   icon: Icons.person_add_alt_1_rounded,
-                  title: ctrl.tr('مخاطب جدید', 'New Contact'),
-                  subtitle: ctrl.tr('کد QR، شناسهٔ SOT-ID یا کارت تماس', 'QR code, SOT-ID or signed card'),
+                  title: ctrl.tr('اضافه کردن کانتکت', 'New Contact'),
+                  subtitle: ctrl.tr('کد QR، شناسهٔ سوتو یا IP مستقیم', 'QR code, Sotto ID or direct IP'),
                   onTap: () => widget.onOpenConnectHub(0),
+                ),
+                EditorialCircleActionRow(
+                  pal: pal,
+                  icon: Icons.group_add_rounded,
+                  title: ctrl.tr('اضافه کردن گروه', 'New Group'),
+                  subtitle: ctrl.tr('گروه رمزنگاری‌شده با مدیریت ادمین', 'Encrypted group with admin roles'),
+                  onTap: _showCreateGroupDialog,
                 ),
                 EditorialCircleActionRow(
                   pal: pal,

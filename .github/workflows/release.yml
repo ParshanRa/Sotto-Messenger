@@ -271,16 +271,18 @@ jobs:
           generate_release_notes: true
           body: |
             ## فارسی
-            ۱) **رله قرار (Rendezvous)** و گم‌نشدن پیام هنگام تغییر IP با حضور امضاشدهٔ منقضی‌شونده و برچسب چرخان؛
-            ۲) **آی‌دی کوتاه v2 (`sotto:...`)** با پرچم قابلیت‌ها، اثر انگشت ۲۰ بایتی کلید هویتی و چک‌سام CRC-16 با سازگاری کامل با آی‌دی‌های قبلی؛
-            ۳) **گروه رمزنگاری‌شده روی ۵ رله کور و DHT** با مدل Sender Key، توزیع کلید هیبریدی پساکوانتومی (ML-KEM-768 + X25519) و چرخش کلید هنگام افزودن/حذف عضو؛
-            ۴) **خودترمیمی رله‌ها** و انتخاب قطعی و پخش ۳ رله قرار از اپراتور، کشور و شبکه‌های متفاوت؛
-            ۵) **اینستالر و به‌روزرسان داخل برنامه** از ریلیزهای گیت‌هاب با بررسی اجباری `SHA256SUMS.txt` پیش از نصب.
+            - ارسال سریع و بدون هنگ فایل و عکس با انتقال تکه‌ای در پس‌زمینه (Isolate) و انتخاب کیفیت عکس (سریع / متعادل / اصلی)
+            - پیشرفت دایره‌ای روی خود عکس و فایل با درصد دقیق و نمایش «X از Y مگابایت» بدون سنگین‌شدن لیست پیام‌ها
+            - لغو فوری ارسال (×)، حذف امن پیام در حال ارسال و ادامهٔ ارسال فایل سنگین بعد از قطع و وصل بدون شروع مجدد از صفر
+            - حذف یکپارچهٔ پیام مثل تلگرام با تیک «برای طرف مقابل هم حذف شود»
+            - منوی نگه‌داشتن پیام اسکرول‌پذیر و قابل دسترس در هر اندازه صفحه
+            - ساخت گروه دم‌دست از دکمهٔ + صفحهٔ اصلی، مدیریت ادمین‌ها (محافظت از سازندهٔ گروه) و افزودن عضو به گروه با سوتو آی‌دی
 
             ## English
-            1) **Rendezvous Relays** preventing message loss on IP changes via signed, short-TTL presence records and rotating pairwise tags;
-            2) **Short ID v2 (`sotto:...`)** with capability flags, 20-byte identity key fingerprint, CRC-16 checksum, and full legacy ID compatibility;
-            3) **E2EE Groups over 5 Blind Relays & DHT fallback** using Sender Keys, hybrid post-quantum key distribution (ML-KEM-768 + X25519), and key rotation on member add/remove;
-            4) **Relay Self-Healing** with first-valid signed replacement announcements and deterministic diverse relay selection across distinct operators, countries, and networks;
-            5) **In-App Updater & Installer** from GitHub Releases with mandatory `SHA256SUMS.txt` integrity verification before installation.
+            - Fast, freeze-free photo and file transfers using background-Isolate chunked streaming and selectable image quality presets (Fast / Balanced / Original)
+            - Telegram-style circular progress ring directly on photo/file bubbles with exact percentage and MB transferred without rebuilding the full chat list
+            - Instant transfer cancellation (×), safe deletion of in-flight uploads, and resumable large-file transfers across disconnects
+            - Unified Telegram-style message deletion with an "Also delete for peer" checkbox
+            - Scrollable long-press message action menu accessible on all screen sizes
+            - Easy group creation from the main screen `+` button, WhatsApp-style group admin roles (creator protection), and adding members directly by Sotto ID
           files: release-assets/*

@@ -19,6 +19,9 @@ class ContactRecord {
   int unread;
   String bio;
   String avatarB64;
+  String groupCreatorPubHex;
+  final List<String> groupAdminPubHexes;
+  final List<String> groupMemberPubHexes;
   Pc4SessionState pc4;
 
   ContactRecord({
@@ -39,9 +42,21 @@ class ContactRecord {
     this.unread = 0,
     this.bio = '',
     this.avatarB64 = '',
+    this.groupCreatorPubHex = '',
+    List<String>? groupAdminPubHexes,
+    List<String>? groupMemberPubHexes,
     Pc4SessionState? pc4,
   })  : endpoints = endpoints ?? [],
+        groupAdminPubHexes = groupAdminPubHexes ?? [],
+        groupMemberPubHexes = groupMemberPubHexes ?? [],
         pc4 = pc4 ?? Pc4SessionState();
+
+  bool isGroupAdmin(String pubHex) =>
+      pubHex.isNotEmpty &&
+      (pubHex == groupCreatorPubHex || groupAdminPubHexes.contains(pubHex));
+
+  bool isGroupCreator(String pubHex) =>
+      pubHex.isNotEmpty && pubHex == groupCreatorPubHex;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -61,6 +76,9 @@ class ContactRecord {
         'unread': unread,
         'bio': bio,
         'avatarB64': avatarB64,
+        'gCreator': groupCreatorPubHex,
+        'gAdmins': groupAdminPubHexes,
+        'gMembers': groupMemberPubHexes,
         'pc4': pc4.toJson(),
       };
 
@@ -83,6 +101,11 @@ class ContactRecord {
         unread: (o['unread'] as num?)?.toInt() ?? 0,
         bio: (o['bio'] as String?) ?? '',
         avatarB64: (o['avatarB64'] as String?) ?? '',
+        groupCreatorPubHex: (o['gCreator'] as String?) ?? '',
+        groupAdminPubHexes:
+            (o['gAdmins'] as List<dynamic>?)?.map((e) => '$e').toList() ?? [],
+        groupMemberPubHexes:
+            (o['gMembers'] as List<dynamic>?)?.map((e) => '$e').toList() ?? [],
         pc4: Pc4SessionState.fromJson(o['pc4'] as Map<String, dynamic>?),
       );
 }

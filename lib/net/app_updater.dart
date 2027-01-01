@@ -46,7 +46,7 @@ class VerifiedUpdateFile {
 /// In-App GitHub Releases Updater with mandatory SHA256SUMS integrity verification
 /// and user-consented platform installation (Windows .exe, Android .apk, Linux .tar.gz).
 class AppUpdater {
-  static const String currentVersion = '1.3.0';
+  static const String currentVersion = '1.3.1';
   static const String repoOwner = 'ParshanRa';
   static const String repoName = 'Sotto-Messenger';
   static const String latestReleaseApiUrl =

@@ -4,6 +4,7 @@ import '../crypto/aes_gcm.dart';
 import '../crypto/pc3_engine.dart';
 import '../crypto/pc4_engine.dart';
 import '../crypto/sha.dart';
+import '../crypto/sotto_id.dart';
 import '../crypto/x25519.dart';
 import '../net/rendezvous_relay.dart';
 
@@ -151,6 +152,8 @@ class InMemoryGroupDht implements GroupDhtFallback {
 class SottoGroupEngine {
   final String groupId;
   String name;
+  final String creatorPubHex;
+  final Set<String> adminPubHexes;
   int epoch;
   Uint8List _groupKey32;
   final Set<String> memberPubHexes;
@@ -171,6 +174,8 @@ class SottoGroupEngine {
   SottoGroupEngine._({
     required this.groupId,
     required this.name,
+    required this.creatorPubHex,
+    required this.adminPubHexes,
     required this.epoch,
     required Uint8List groupKey32,
     required this.memberPubHexes,
@@ -182,6 +187,114 @@ class SottoGroupEngine {
       authorizedMemberPubHexes: memberPubHexes,
       count: 3,
     );
+  }
+
+  bool isAdmin(String pubHex) =>
+      pubHex == creatorPubHex || adminPubHexes.contains(pubHex);
+
+  bool isCreator(String pubHex) => pubHex == creatorPubHex;
+
+  void _requireAdmin(String actorPubHex, String action) {
+    if (!isAdmin(actorPubHex)) {
+      throw StateError('Permission denied: only group admins can $action.');
+    }
+  }
+
+  /// Only admins can rename the group.
+  void renameGroup({required Identity actor, required String newName}) {
+    _requireAdmin(actor.pubHex, 'rename the group');
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) throw ArgumentError('Group name cannot be empty');
+    name = trimmed;
+  }
+
+  /// Only admins can promote another member to admin.
+  void promoteAdmin({required Identity actor, required String targetPubHex}) {
+    _requireAdmin(actor.pubHex, 'promote admins');
+    if (!memberPubHexes.contains(targetPubHex)) {
+      throw StateError('Target is not a member of this group.');
+    }
+    adminPubHexes.add(targetPubHex);
+  }
+
+  /// Only admins can demote another admin; the creator CANNOT be demoted.
+  void demoteAdmin({required Identity actor, required String targetPubHex}) {
+    _requireAdmin(actor.pubHex, 'demote admins');
+    if (isCreator(targetPubHex)) {
+      throw StateError('The group creator cannot be demoted from admin.');
+    }
+    adminPubHexes.remove(targetPubHex);
+  }
+
+  /// Allows any member (including the creator) to voluntarily leave the group.
+  void leaveGroup(String memberPubHex) {
+    memberPubHexes.remove(memberPubHex);
+    memberPqEks.remove(memberPubHex);
+    adminPubHexes.remove(memberPubHex);
+    rendezvousHealer.authorizedMemberPubHexes.remove(memberPubHex);
+  }
+
+  /// Adds a member by their Sotto ID (`sotto:...` v2, `SOT-...` v1, or 64-hex pubKey),
+  /// even if they are not in the admin's contacts. Only admins can call this.
+  List<EncryptedGroupKeyInvite> addMemberBySottoId({
+    required String rawSottoId,
+    required Identity admin,
+    required Map<String, Pc4SessionState> memberPc4Sessions,
+    Uint8List? resolvedPub32,
+    Uint8List? resolvedPqEk,
+  }) {
+    _requireAdmin(admin.pubHex, 'add members');
+    final clean = rawSottoId.trim();
+    String? targetPubHex;
+    if (clean.toLowerCase().startsWith('sotto:')) {
+      final v2 = SottoId.decodeV2(clean); // validates CRC-16 strictly
+      if (resolvedPub32 != null) {
+        if (!SottoId.matchesFingerprint20(v2.fingerprint20Hex, resolvedPub32, pqEk: resolvedPqEk)) {
+          throw StateError('Resolved public key does not match Sotto ID v2 fingerprint.');
+        }
+        targetPubHex = CryptoPrimitives.toHex(resolvedPub32);
+      } else {
+        targetPubHex = v2.fingerprint20Hex;
+      }
+    } else if (SottoId.looksLike(clean)) {
+      final dec = SottoId.tryDecode(clean);
+      if (dec == null) {
+        throw const FormatException('Invalid Sotto ID or checksum mismatch.');
+      }
+      targetPubHex = dec.pubHex ??
+          (resolvedPub32 != null ? CryptoPrimitives.toHex(resolvedPub32) : null);
+    } else if (RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(clean)) {
+      targetPubHex = clean.toLowerCase();
+    } else {
+      throw const FormatException('Enter a valid Sotto ID (sotto:... or SOT-...).');
+    }
+
+    if (targetPubHex == null || targetPubHex.isEmpty) {
+      throw const FormatException('Could not extract member identity from Sotto ID.');
+    }
+    memberPubHexes.add(targetPubHex);
+    if (resolvedPqEk != null && resolvedPqEk.isNotEmpty) {
+      memberPqEks[targetPubHex] = Uint8List.fromList(resolvedPqEk);
+    }
+    rendezvousHealer.authorizedMemberPubHexes.add(targetPubHex);
+    epoch++;
+    _groupKey32 = CryptoPrimitives.randomBytes(32);
+    _initSenderKeyFor(admin.pubHex);
+    // Only build PQ invites for members with full 32-byte pubHex; fingerprint-only
+    // members receive the key once their pubKey resolves on first Rendezvous contact.
+    final fullKeyMembers = memberPubHexes.where((p) => p.length == 64).toSet();
+    final savedMembers = Set<String>.from(memberPubHexes);
+    memberPubHexes
+      ..clear()
+      ..addAll(fullKeyMembers);
+    final invites = buildMemberKeyDistributions(
+      sender: admin,
+      memberPc4Sessions: memberPc4Sessions,
+    );
+    memberPubHexes
+      ..clear()
+      ..addAll(savedMembers);
+    return invites;
   }
 
   static String deriveGroupId(Uint8List groupKey32) {
@@ -226,6 +339,8 @@ class SottoGroupEngine {
     final g = SottoGroupEngine._(
       groupId: gid,
       name: name,
+      creatorPubHex: creator.pubHex,
+      adminPubHexes: {creator.pubHex},
       epoch: 1,
       groupKey32: gk,
       memberPubHexes: members,
@@ -260,6 +375,8 @@ class SottoGroupEngine {
           't': 'grp_key',
           'gid': groupId,
           'name': name,
+          'creator': creatorPubHex,
+          'admins': adminPubHexes.toList(),
           'ep': epoch,
           'gk': base64Encode(_groupKey32),
           'snd': sender.pubHex,
@@ -335,11 +452,15 @@ class SottoGroupEngine {
     final snd = obj['snd'] as String;
     final sck = Uint8List.fromList(base64Decode(obj['sck'] as String));
     final members = ((obj['members'] as List?) ?? const []).map((e) => '$e').toSet();
+    final creator = (obj['creator'] as String?) ?? snd;
+    final admins = ((obj['admins'] as List?) ?? [creator]).map((e) => '$e').toSet();
 
     final g = existing ??
         SottoGroupEngine._(
           groupId: gid,
           name: name,
+          creatorPubHex: creator,
+          adminPubHexes: admins,
           epoch: ep,
           groupKey32: gk,
           memberPubHexes: members,
@@ -364,13 +485,19 @@ class SottoGroupEngine {
 
   /// Removes a member, rotates the Group Key & Sender Key (epoch++), and returns
   /// fresh PQ-encrypted invites ONLY for the remaining members (forward secrecy).
+  /// Only admins can remove members, and the creator cannot be removed by others.
   List<EncryptedGroupKeyInvite> removeMember({
     required String removedPubHex,
     required Identity admin,
     required Map<String, Pc4SessionState> memberPc4Sessions,
   }) {
+    _requireAdmin(admin.pubHex, 'remove members');
+    if (isCreator(removedPubHex) && admin.pubHex != removedPubHex) {
+      throw StateError('The group creator cannot be removed by another admin.');
+    }
     memberPubHexes.remove(removedPubHex);
     memberPqEks.remove(removedPubHex);
+    adminPubHexes.remove(removedPubHex);
     rendezvousHealer.authorizedMemberPubHexes.remove(removedPubHex);
     epoch++;
     _groupKey32 = CryptoPrimitives.randomBytes(32);
@@ -390,6 +517,7 @@ class SottoGroupEngine {
     required Identity admin,
     required Map<String, Pc4SessionState> memberPc4Sessions,
   }) {
+    _requireAdmin(admin.pubHex, 'add members');
     memberPubHexes.add(newMemberPubHex);
     memberPqEks[newMemberPubHex] = Uint8List.fromList(newMemberPqEk);
     rendezvousHealer.authorizedMemberPubHexes.add(newMemberPubHex);

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../data/models.dart';
+import '../../net/file_transfer_engine.dart';
 import '../../platform/native_bridge.dart';
 import '../app_controller.dart';
 import '../l10n.dart';
@@ -219,18 +220,89 @@ class _ChatScreenState extends State<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
+  Future<ImageQualityPreset?> _pickImageQualityDialog() async {
+    final ctrl = widget.ctrl;
+    final pal = ctrl.paletteFor(context);
+    var selected = ImageQualityPreset.balanced;
+    return showDialog<ImageQualityPreset>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          backgroundColor: pal.surface,
+          title: Text(ctrl.tr('کیفیت ارسال عکس', 'Photo Quality')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                dense: true,
+                leading: Icon(
+                  selected == ImageQualityPreset.fast
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                  color: pal.accent,
+                ),
+                title: Text(ctrl.tr('سریع (حجم کمتر)', 'Fast (Smaller size)')),
+                onTap: () => setDlg(() => selected = ImageQualityPreset.fast),
+              ),
+              ListTile(
+                dense: true,
+                leading: Icon(
+                  selected == ImageQualityPreset.balanced
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                  color: pal.accent,
+                ),
+                title: Text(ctrl.tr('متعادل (پیش‌فرض)', 'Balanced (Default)')),
+                onTap: () => setDlg(() => selected = ImageQualityPreset.balanced),
+              ),
+              ListTile(
+                dense: true,
+                leading: Icon(
+                  selected == ImageQualityPreset.original
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                  color: pal.accent,
+                ),
+                title: Text(ctrl.tr('کیفیت اصلی (بدون فشرده‌سازی)', 'Original (Uncompressed)')),
+                onTap: () => setDlg(() => selected = ImageQualityPreset.original),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(ctrl.tr('لغو', 'Cancel')),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: pal.accent,
+                foregroundColor: pal.onAccent,
+              ),
+              onPressed: () => Navigator.pop(ctx, selected),
+              child: Text(ctrl.tr('ارسال', 'Send')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _launchCameraAndSend(ContactRecord c) async {
     if (_checkKeyBlocked(c)) return;
     final photo = await SottoNativeBridge.capturePhoto();
-    if (!mounted) return;
-    if (photo == null) return;
+    if (!mounted || photo == null) return;
+    final quality = await _pickImageQualityDialog();
+    if (!mounted || quality == null) return;
     widget.ctrl.node.sendBytesAsFileFast(
       c,
       photo.name,
       photo.mime,
       'image',
       photo.bytes,
+      replyTo: _replyTo,
+      imageQuality: quality,
     );
+    if (_replyTo != null) setState(() => _replyTo = null);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
@@ -238,13 +310,22 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_checkKeyBlocked(c)) return;
     final picked = await SottoNativeBridge.pickFile(mime: mime);
     if (!mounted || picked == null) return;
+    var quality = ImageQualityPreset.balanced;
+    if (kind == 'image') {
+      final chosen = await _pickImageQualityDialog();
+      if (!mounted || chosen == null) return;
+      quality = chosen;
+    }
     widget.ctrl.node.sendBytesAsFileFast(
       c,
       picked.name,
       picked.mime,
       kind,
       picked.bytes,
+      replyTo: _replyTo,
+      imageQuality: quality,
     );
+    if (_replyTo != null) setState(() => _replyTo = null);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
@@ -457,145 +538,205 @@ class _ChatScreenState extends State<ChatScreen> {
     return '$m:$s';
   }
 
+  void _confirmUnifiedDelete(ContactRecord c, MessageRecord m) {
+    final ctrl = widget.ctrl;
+    final pal = ctrl.paletteFor(context);
+    final canForEveryone = m.fromMe && !c.isSelf && c.chatType == 'dm';
+    var alsoForPeer = false;
+    final peerName = L10n.contactName(c, ctrl.lang);
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          backgroundColor: pal.surface,
+          title: Text(ctrl.tr('حذف پیام', 'Delete Message')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                ctrl.tr(
+                  'آیا از حذف این پیام مطمئن هستید؟ در صورت در حال ارسال بودن، ارسال آن نیز متوقف می‌شود.',
+                  'Are you sure you want to delete this message? Any active upload will be cancelled immediately.',
+                ),
+                style: TextStyle(fontSize: 13, color: pal.muted),
+              ),
+              if (canForEveryone) ...[
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: alsoForPeer,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(
+                    ctrl.tr(
+                      'برای $peerName هم حذف شود',
+                      'Also delete for $peerName',
+                    ),
+                    style: TextStyle(fontSize: 13.5, color: pal.text),
+                  ),
+                  onChanged: (v) => setDlg(() => alsoForPeer = v ?? false),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(ctrl.tr('لغو', 'Cancel')),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: pal.danger,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                Navigator.pop(ctx);
+                ctrl.node.deleteMessageUnified(c, m.id, forEveryone: alsoForPeer);
+                ctrl.refresh();
+              },
+              child: Text(ctrl.tr('حذف', 'Delete')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showMessageActions(ContactRecord c, MessageRecord m) {
     final ctrl = widget.ctrl;
     final pal = ctrl.paletteFor(context);
     const emojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: pal.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: emojis.map((em) {
-                  final picked = m.reaction == em;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(24),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: emojis.map((em) {
+                      final picked = m.reaction == em;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(24),
+                        onTap: () {
+                          ctrl.node.sendReaction(c, m.id, picked ? '' : em);
+                          Navigator.pop(ctx);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: picked ? pal.accentSoft : Colors.transparent,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Text(em, style: const TextStyle(fontSize: 22)),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.reply_rounded),
+                  title: Text(ctrl.tr('پاسخ', 'Reply')),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(() {
+                      _editing = null;
+                      _replyTo = m;
+                    });
+                  },
+                ),
+                if (m.body.isNotEmpty && !m.body.startsWith('[STK]'))
+                  ListTile(
+                    leading: const Icon(Icons.copy_rounded),
+                    title: Text(ctrl.tr('کپی متن', 'Copy text')),
                     onTap: () {
-                      ctrl.node.sendReaction(c, m.id, picked ? '' : em);
+                      Clipboard.setData(ClipboardData(text: m.body));
                       Navigator.pop(ctx);
                     },
-                    child: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: picked ? pal.accentSoft : Colors.transparent,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Text(em, style: const TextStyle(fontSize: 22)),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-            const Divider(),
-            ListTile(
-              leading: const Icon(Icons.reply_rounded),
-              title: Text(ctrl.tr('پاسخ', 'Reply')),
-              onTap: () {
-                Navigator.pop(ctx);
-                setState(() {
-                  _editing = null;
-                  _replyTo = m;
-                });
-              },
-            ),
-            if (m.body.isNotEmpty && !m.body.startsWith('[STK]'))
-              ListTile(
-                leading: const Icon(Icons.copy_rounded),
-                title: Text(ctrl.tr('کپی متن', 'Copy text')),
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: m.body));
-                  Navigator.pop(ctx);
-                },
-              ),
-            if (m.fromMe && m.kind == 'text' && !m.body.startsWith('[STK]'))
-              ListTile(
-                leading: const Icon(Icons.edit_outlined),
-                title: Text(ctrl.tr('ویرایش', 'Edit')),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  setState(() {
-                    _replyTo = null;
-                    _editing = m;
-                    _inputCtrl.text = m.body;
-                  });
-                },
-              ),
-            ListTile(
-              leading: Icon(m.starred ? Icons.star : Icons.star_border_rounded),
-              title: Text(
-                m.starred
-                    ? ctrl.tr('برداشتن ستاره', 'Unstar')
-                    : ctrl.tr('ستاره‌دار کردن', 'Star message'),
-              ),
-              onTap: () {
-                ctrl.store.toggleMessageStar(m.id);
-                ctrl.refresh();
-                Navigator.pop(ctx);
-              },
-            ),
-            ListTile(
-              leading: Icon(m.pinned ? Icons.push_pin_outlined : Icons.push_pin),
-              title: Text(
-                m.pinned
-                    ? ctrl.tr('برداشتن سنجاق', 'Unpin')
-                    : ctrl.tr('سنجاق پیام', 'Pin message'),
-              ),
-              onTap: () {
-                ctrl.store.toggleMessagePin(m.id);
-                ctrl.refresh();
-                Navigator.pop(ctx);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.forward_rounded),
-              title: Text(ctrl.tr('فوروارد', 'Forward')),
-              onTap: () {
-                Navigator.pop(ctx);
-                _showForwardDialog(m);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.checklist_rounded),
-              title: Text(ctrl.tr('انتخاب چندتایی', 'Select')),
-              onTap: () {
-                Navigator.pop(ctx);
-                setState(() => _selectedIds.add(m.id));
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.delete_outline_rounded, color: pal.danger),
-              title: Text(
-                ctrl.tr('حذف برای من', 'Delete for me'),
-                style: TextStyle(color: pal.danger),
-              ),
-              onTap: () {
-                ctrl.store.removeMessage(m.id);
-                ctrl.refresh();
-                Navigator.pop(ctx);
-              },
-            ),
-            if (m.fromMe && !c.isSelf)
-              ListTile(
-                leading: Icon(Icons.delete_forever_outlined, color: pal.danger),
-                title: Text(
-                  ctrl.tr('حذف برای همه (بدون ردپا)', 'Delete for everyone'),
-                  style: TextStyle(color: pal.danger),
+                  ),
+                if (m.fromMe && m.kind == 'text' && !m.body.startsWith('[STK]'))
+                  ListTile(
+                    leading: const Icon(Icons.edit_outlined),
+                    title: Text(ctrl.tr('ویرایش', 'Edit')),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      setState(() {
+                        _replyTo = null;
+                        _editing = m;
+                        _inputCtrl.text = m.body;
+                      });
+                    },
+                  ),
+                ListTile(
+                  leading: Icon(m.starred ? Icons.star : Icons.star_border_rounded),
+                  title: Text(
+                    m.starred
+                        ? ctrl.tr('برداشتن ستاره', 'Unstar')
+                        : ctrl.tr('ستاره‌دار کردن', 'Star message'),
+                  ),
+                  onTap: () {
+                    ctrl.store.toggleMessageStar(m.id);
+                    ctrl.refresh();
+                    Navigator.pop(ctx);
+                  },
                 ),
-                onTap: () {
-                  ctrl.node.deleteMessageForEveryone(c, m.id);
-                  Navigator.pop(ctx);
-                },
-              ),
-          ],
+                ListTile(
+                  leading: Icon(m.pinned ? Icons.push_pin_outlined : Icons.push_pin),
+                  title: Text(
+                    m.pinned
+                        ? ctrl.tr('برداشتن سنجاق', 'Unpin')
+                        : ctrl.tr('سنجاق پیام', 'Pin message'),
+                  ),
+                  onTap: () {
+                    ctrl.store.toggleMessagePin(m.id);
+                    ctrl.refresh();
+                    Navigator.pop(ctx);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.forward_rounded),
+                  title: Text(ctrl.tr('فوروارد', 'Forward')),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showForwardDialog(m);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.checklist_rounded),
+                  title: Text(ctrl.tr('انتخاب چندتایی', 'Select')),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(() => _selectedIds.add(m.id));
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.delete_outline_rounded, color: pal.danger),
+                  title: Text(
+                    ctrl.tr('حذف', 'Delete'),
+                    style: TextStyle(color: pal.danger, fontWeight: FontWeight.w600),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _confirmUnifiedDelete(c, m);
+                  },
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -1585,11 +1726,6 @@ class _EditorialMessageBubble extends StatelessWidget {
       );
     }
 
-    Uint8List? imageBytes;
-    if (msg.kind == 'image' && msg.localPath.isNotEmpty) {
-      imageBytes = ctrl.store.readMediaBytes(msg.localPath);
-    }
-
     return AnimatedContainer(
       duration: const Duration(milliseconds: 240),
       color: highlighted
@@ -1660,17 +1796,12 @@ class _EditorialMessageBubble extends StatelessWidget {
                         ),
                       ),
                     ),
-                  if (msg.kind == 'image' && imageBytes != null && imageBytes.isNotEmpty)
-                    GestureDetector(
-                      onTap: () => onImageTap(imageBytes!),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: Image.memory(
-                          imageBytes,
-                          width: 220,
-                          fit: BoxFit.cover,
-                        ),
-                      ),
+                  if (msg.kind == 'image')
+                    _AsyncCachedImageBubble(
+                      msg: msg,
+                      ctrl: ctrl,
+                      pal: pal,
+                      onImageTap: onImageTap,
                     )
                   else if (msg.kind == 'voice')
                     InkWell(
@@ -1707,18 +1838,12 @@ class _EditorialMessageBubble extends StatelessWidget {
                       ),
                     )
                   else if (msg.kind == 'file')
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.insert_drive_file_outlined, color: fg, size: 24),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            msg.fileName.isNotEmpty ? msg.fileName : ctrl.tr('فایل', 'File'),
-                            style: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ],
+                    _FileBubbleWithProgress(
+                      msg: msg,
+                      ctrl: ctrl,
+                      pal: pal,
+                      fg: fg,
+                      subFg: subFg,
                     )
                   else
                     SelectableText(
@@ -1774,6 +1899,266 @@ class _EditorialMessageBubble extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Bounded in-memory LRU image cache so scrolling never decrypts `.senc` files
+/// synchronously on the UI thread.
+class _MediaImageCache {
+  static const int _maxItems = 48;
+  static final Map<String, Uint8List> _cache = {};
+
+  static Uint8List? get(String path) => _cache[path];
+
+  static void put(String path, Uint8List bytes) {
+    if (_cache.length >= _maxItems) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[path] = bytes;
+  }
+}
+
+/// Telegram-style circular progress ring overlaid directly on photo/file bubbles.
+/// Listens ONLY to its own per-message [ValueNotifier] so progress updates never
+/// rebuild the whole message list!
+class _TransferProgressOverlay extends StatelessWidget {
+  final MessageRecord msg;
+  final AppController ctrl;
+  final SottoPalette pal;
+
+  const _TransferProgressOverlay({
+    required this.msg,
+    required this.ctrl,
+    required this.pal,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final notifier = ctrl.node.transferEngine.progressFor(msg.id);
+    if (notifier == null) return const SizedBox.shrink();
+
+    return ValueListenableBuilder<TransferProgress>(
+      valueListenable: notifier,
+      builder: (_, p, _) {
+        if (p.state == TransferState.completed) return const SizedBox.shrink();
+        final isFa = ctrl.lang == 'fa';
+        final isCancelled = p.state == TransferState.cancelled || p.state == TransferState.failed;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.62),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 40,
+                height: 40,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CircularProgressIndicator(
+                      value: isCancelled ? 0 : (p.fraction > 0 ? p.fraction : null),
+                      strokeWidth: 3,
+                      color: Colors.white,
+                      backgroundColor: Colors.white24,
+                    ),
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      iconSize: 18,
+                      tooltip: isCancelled
+                          ? ctrl.tr('تلاش مجدد', 'Retry')
+                          : ctrl.tr('لغو ارسال', 'Cancel'),
+                      onPressed: () {
+                        if (isCancelled) {
+                          final c = ctrl.store.findContact(msg.peerId);
+                          if (c != null && msg.localPath.isNotEmpty) {
+                            unawaited(ctrl.store.readMediaBytesAsync(msg.localPath).then((b) {
+                              if (b != null && b.isNotEmpty) {
+                                ctrl.node.sendBytesAsFileFast(
+                                  c,
+                                  msg.fileName,
+                                  msg.mime,
+                                  msg.kind,
+                                  b,
+                                  caption: msg.body,
+                                );
+                              }
+                            }));
+                          }
+                        } else {
+                          ctrl.node.cancelFileTransfer(msg.peerId, msg.id);
+                        }
+                      },
+                      icon: Icon(
+                        isCancelled ? Icons.refresh_rounded : Icons.close_rounded,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    isCancelled
+                        ? ctrl.tr('لغو شد', 'Cancelled')
+                        : '${p.percent}%',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    p.formatProgressText(isFa: isFa),
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _AsyncCachedImageBubble extends StatefulWidget {
+  final MessageRecord msg;
+  final AppController ctrl;
+  final SottoPalette pal;
+  final void Function(Uint8List bytes) onImageTap;
+
+  const _AsyncCachedImageBubble({
+    required this.msg,
+    required this.ctrl,
+    required this.pal,
+    required this.onImageTap,
+  });
+
+  @override
+  State<_AsyncCachedImageBubble> createState() => _AsyncCachedImageBubbleState();
+}
+
+class _AsyncCachedImageBubbleState extends State<_AsyncCachedImageBubble> {
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AsyncCachedImageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.msg.localPath != widget.msg.localPath) {
+      _load();
+    }
+  }
+
+  void _load() {
+    final p = widget.msg.localPath;
+    if (p.isEmpty) return;
+    final cached = _MediaImageCache.get(p);
+    if (cached != null) {
+      _bytes = cached;
+      return;
+    }
+    unawaited(widget.ctrl.store.readMediaBytesAsync(p).then((b) {
+      if (b != null && b.isNotEmpty) {
+        _MediaImageCache.put(p, b);
+        if (mounted) setState(() => _bytes = b);
+      }
+    }));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = _bytes;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          if (b != null && b.isNotEmpty)
+            GestureDetector(
+              onTap: () => widget.onImageTap(b),
+              child: Image.memory(b, width: 220, fit: BoxFit.cover),
+            )
+          else
+            Container(
+              width: 220,
+              height: 150,
+              color: widget.pal.card,
+              alignment: Alignment.center,
+              child: Icon(Icons.photo_outlined, size: 34, color: widget.pal.muted),
+            ),
+          _TransferProgressOverlay(
+            msg: widget.msg,
+            ctrl: widget.ctrl,
+            pal: widget.pal,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FileBubbleWithProgress extends StatelessWidget {
+  final MessageRecord msg;
+  final AppController ctrl;
+  final SottoPalette pal;
+  final Color fg;
+  final Color subFg;
+
+  const _FileBubbleWithProgress({
+    required this.msg,
+    required this.ctrl,
+    required this.pal,
+    required this.fg,
+    required this.subFg,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isFa = ctrl.lang == 'fa';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.insert_drive_file_outlined, color: fg, size: 24),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    msg.fileName.isNotEmpty ? msg.fileName : ctrl.tr('فایل', 'File'),
+                    style: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                  if (msg.fileSize > 0)
+                    Text(
+                      TransferProgress.formatBytes(msg.fileSize, isFa: isFa),
+                      style: TextStyle(color: subFg, fontSize: 11),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        _TransferProgressOverlay(msg: msg, ctrl: ctrl, pal: pal),
+      ],
     );
   }
 }
