@@ -1,8 +1,8 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../crypto/self_tests.dart';
+import '../../net/app_updater.dart';
 import '../app_controller.dart';
 import '../l10n.dart';
 import '../sotto_theme.dart';
@@ -764,14 +764,16 @@ class AboutScreen extends StatefulWidget {
 class _AboutScreenState extends State<AboutScreen> {
   static const String _repoUrl = 'https://github.com/ParshanRa/Sotto-Messenger';
   static const String _tonAddr = 'UQCRbvpLHdzU-xRklhdr8LOozGod1-9svUFxP2TRK5rElRJN';
-  static const String _currentVer = '1.2.0';
+  static const String _currentVer = AppUpdater.currentVersion;
 
   List<SelfTestItem>? _results;
   bool _running = false;
   bool _checkingUpd = false;
+  bool _downloadingUpd = false;
+  double _downloadProgress = 0;
   String? _updStatus;
   bool _updErr = false;
-  String? _updDownloadUrl;
+  ReleaseInfo? _availableRelease;
 
   Future<void> _runTests() async {
     setState(() => _running = true);
@@ -784,69 +786,28 @@ class _AboutScreenState extends State<AboutScreen> {
     });
   }
 
-  static int _cmpSemver(String a, String b) {
-    final pa = a.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-    final pb = b.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-    final n = pa.length > pb.length ? pa.length : pb.length;
-    for (var i = 0; i < n; i++) {
-      final va = i < pa.length ? pa[i] : 0;
-      final vb = i < pb.length ? pb[i] : 0;
-      if (va != vb) return va > vb ? 1 : -1;
-    }
-    return 0;
-  }
-
   Future<void> _checkUpdates() async {
     final ctrl = widget.ctrl;
     setState(() {
       _checkingUpd = true;
       _updErr = false;
-      _updDownloadUrl = null;
+      _availableRelease = null;
       _updStatus = ctrl.tr('در حال بررسی گیت‌هاب...', 'Checking GitHub...');
     });
-    final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 8);
     try {
-      final req = await client.getUrl(
-        Uri.parse('https://api.github.com/repos/ParshanRa/Sotto-Messenger/releases/latest'),
+      final rel = await AppUpdater.checkForUpdate(
+        currentVer: _currentVer,
+        manual: true,
       );
-      req.headers.set('User-Agent', 'Sotto-Messenger/$_currentVer');
-      req.headers.set('Accept', 'application/vnd.github+json');
-      final resp = await req.close().timeout(const Duration(seconds: 10));
-      final body = await resp.transform(utf8.decoder).join();
-      if (resp.statusCode != 200) throw Exception('HTTP ${resp.statusCode}');
-      final obj = jsonDecode(body) as Map<String, dynamic>;
-      final tag = ((obj['tag_name'] as String?) ?? '').trim();
-      final clean = tag.replaceFirst(RegExp(r'^[vV]'), '');
-      final htmlUrl = (obj['html_url'] as String?) ?? '$_repoUrl/releases/latest';
-      String dlUrl = htmlUrl;
-      final assets = (obj['assets'] as List?) ?? const [];
-      for (final a in assets) {
-        if (a is Map) {
-          final name = (a['name'] as String?) ?? '';
-          final url = (a['browser_download_url'] as String?) ?? '';
-          if (Platform.isAndroid && name == 'Sotto-arm64-v8a.apk' && url.isNotEmpty) {
-            dlUrl = url;
-            break;
-          } else if (Platform.isWindows &&
-              (name == 'Sotto-Setup-x64.exe' || name == 'Sotto-windows-x64.zip') &&
-              url.isNotEmpty) {
-            dlUrl = url;
-            break;
-          } else if (Platform.isLinux &&
-              (name == 'Sotto-linux-x64.tar.gz' || name == 'Sotto-linux.tar.gz') &&
-              url.isNotEmpty) {
-            dlUrl = url;
-            break;
-          }
-        }
-      }
       if (!mounted) return;
-      if (_cmpSemver(clean, _currentVer) > 0) {
+      if (rel != null) {
         setState(() {
           _checkingUpd = false;
-          _updStatus = ctrl.tr('نسخهٔ جدید $tag موجود است!', 'New version $tag is available!');
-          _updDownloadUrl = dlUrl;
+          _availableRelease = rel;
+          _updStatus = ctrl.tr(
+            'نسخهٔ جدید ${rel.tagName} موجود است!',
+            'New version ${rel.tagName} is available!',
+          );
         });
       } else {
         setState(() {
@@ -864,8 +825,58 @@ class _AboutScreenState extends State<AboutScreen> {
         _updErr = true;
         _updStatus = ctrl.tr('خطا در اتصال به گیت‌هاب.', 'Could not reach GitHub.');
       });
-    } finally {
-      client.close(force: true);
+    }
+  }
+
+  Future<void> _downloadAndInstallUpdate() async {
+    final rel = _availableRelease;
+    if (rel == null || _downloadingUpd) return;
+    final ctrl = widget.ctrl;
+    setState(() {
+      _downloadingUpd = true;
+      _downloadProgress = 0;
+      _updErr = false;
+      _updStatus = ctrl.tr(
+        'در حال دانلود و بررسی اصالت SHA256SUMS...',
+        'Downloading & verifying SHA256SUMS...',
+      );
+    });
+    try {
+      final saveDir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}sotto_updates');
+      final verified = await AppUpdater.downloadAndVerify(
+        release: rel,
+        saveDir: saveDir,
+        onProgress: (p) {
+          if (mounted) setState(() => _downloadProgress = p);
+        },
+      );
+      final msg = await AppUpdater.launchVerifiedInstaller(
+        verified,
+        isFa: ctrl.lang == 'fa',
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloadingUpd = false;
+        _updErr = false;
+        _updStatus = msg;
+      });
+    } on UpdateIntegrityException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloadingUpd = false;
+        _updErr = true;
+        _updStatus = ctrl.tr(
+          'هشدار امنیتی: هش SHA-256 فایل مطابقت ندارد! نصب متوقف شد.\n$e',
+          'Security warning: SHA-256 mismatch! Installation aborted.\n$e',
+        );
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloadingUpd = false;
+        _updErr = true;
+        _updStatus = ctrl.tr('خطا در دانلود به‌روزرسانی: $e', 'Update download failed: $e');
+      });
     }
   }
 
@@ -1013,13 +1024,38 @@ class _AboutScreenState extends State<AboutScreen> {
                           color: _updErr ? pal.danger : pal.muted,
                         ),
                       ),
+                      if (_availableRelease != null && _availableRelease!.releaseNotes.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: pal.card,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: pal.border),
+                          ),
+                          child: Text(
+                            _availableRelease!.releaseNotes,
+                            maxLines: 6,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, color: pal.text, height: 1.5),
+                          ),
+                        ),
+                      ],
+                      if (_downloadingUpd) ...[
+                        const SizedBox(height: 8),
+                        LinearProgressIndicator(
+                          value: _downloadProgress > 0 ? _downloadProgress : null,
+                          color: pal.accent,
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
                           OutlinedButton.icon(
-                            onPressed: _checkingUpd ? null : _checkUpdates,
+                            onPressed: (_checkingUpd || _downloadingUpd) ? null : _checkUpdates,
                             icon: _checkingUpd
                                 ? const SizedBox(
                                     width: 14,
@@ -1029,19 +1065,41 @@ class _AboutScreenState extends State<AboutScreen> {
                                 : const Icon(Icons.refresh_rounded, size: 15),
                             label: Text(ctrl.tr('بررسی به‌روزرسانی', 'Check for Updates')),
                           ),
-                          if (_updDownloadUrl != null)
+                          if (_availableRelease != null) ...[
                             FilledButton.icon(
                               style: FilledButton.styleFrom(
                                 backgroundColor: pal.accent,
                                 foregroundColor: pal.onAccent,
                               ),
-                              onPressed: () => _copy(
-                                _updDownloadUrl!,
-                                ctrl.tr('لینک دانلود کپی شد ✓', 'Download link copied ✓'),
+                              onPressed: _downloadingUpd ? null : _downloadAndInstallUpdate,
+                              icon: const Icon(Icons.verified_user_outlined, size: 15),
+                              label: Text(
+                                ctrl.tr('دانلود و نصب (با تأیید SHA-256)', 'Download & Install (SHA-256)'),
                               ),
-                              icon: const Icon(Icons.download_rounded, size: 15),
-                              label: Text(ctrl.tr('کپی لینک دانلود', 'Copy Download Link')),
                             ),
+                            TextButton(
+                              onPressed: _downloadingUpd
+                                  ? null
+                                  : () {
+                                      ctrl.store.prefs.remindUpdateAfterSec =
+                                          (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 86400;
+                                      ctrl.store.save();
+                                      setState(() => _availableRelease = null);
+                                    },
+                              child: Text(ctrl.tr('بعداً یادآوری کن', 'Remind Later')),
+                            ),
+                            TextButton(
+                              onPressed: _downloadingUpd
+                                  ? null
+                                  : () {
+                                      ctrl.store.prefs.dismissedUpdateTag =
+                                          _availableRelease!.tagName;
+                                      ctrl.store.save();
+                                      setState(() => _availableRelease = null);
+                                    },
+                              child: Text(ctrl.tr('رد کردن این نسخه', 'Skip Version')),
+                            ),
+                          ],
                         ],
                       ),
                     ],

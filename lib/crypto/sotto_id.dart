@@ -3,8 +3,36 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'sha.dart';
 
+/// Capability bitmask carried inside Sotto Short ID v2 (`sotto:...`).
+class SottoCapFlags {
+  static const int lan = 0x01;
+  static const int dht = 0x02;
+  static const int rendezvous = 0x04;
+  static const int bluetooth = 0x08;
+  static const int bridge = 0x10;
+  static const int defaultAll = lan | dht | rendezvous | bridge;
+}
+
+class DecodedSottoIdV2 {
+  final int version;
+  final int capabilities;
+  final String fingerprint20Hex;
+
+  const DecodedSottoIdV2({
+    required this.version,
+    required this.capabilities,
+    required this.fingerprint20Hex,
+  });
+
+  bool get supportsLan => (capabilities & SottoCapFlags.lan) != 0;
+  bool get supportsDht => (capabilities & SottoCapFlags.dht) != 0;
+  bool get supportsRendezvous => (capabilities & SottoCapFlags.rendezvous) != 0;
+  bool get supportsBluetooth => (capabilities & SottoCapFlags.bluetooth) != 0;
+  bool get supportsBridge => (capabilities & SottoCapFlags.bridge) != 0;
+}
+
 class DecodedSottoId {
-  final String kind; // direct, bridge, dht, dual, universal
+  final String kind; // direct, bridge, dht, dual, universal, v2
   final String host;
   final int port;
   final String? oneTimeToken;
@@ -12,6 +40,8 @@ class DecodedSottoId {
   final String? dhtHashHex;
   final String? pubHex;
   final String? keyHashHex;
+  final int? capabilities;
+  final String? fingerprint20Hex;
 
   const DecodedSottoId({
     required this.kind,
@@ -22,6 +52,8 @@ class DecodedSottoId {
     this.dhtHashHex,
     this.pubHex,
     this.keyHashHex,
+    this.capabilities,
+    this.fingerprint20Hex,
   });
 }
 
@@ -34,6 +66,119 @@ class SottoId {
   static const int defaultBridgePort = 48295;
   static const String _alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
   static final Uint8List _tagInvKey = Uint8List.fromList(utf8.encode('SOTTO-INV-KEY'));
+  static final Uint8List _tagFpV2 = Uint8List.fromList(utf8.encode('SOTTO-ID-FP-V2'));
+
+  /// Computes the 20-byte identity key fingerprint for Sotto Short ID v2.
+  /// ML-KEM-768 key is NOT embedded in the ID; when supplied, it is bound into
+  /// the 20-byte fingerprint so first-contact PQ key exchange is verified against it.
+  static Uint8List computeFingerprint20(
+    Uint8List x25519Pub32, {
+    Uint8List? pqEk,
+  }) {
+    if (x25519Pub32.length != 32) {
+      throw ArgumentError('x25519Pub32 must be 32 bytes');
+    }
+    final parts = <Uint8List>[_tagFpV2, x25519Pub32];
+    if (pqEk != null && pqEk.isNotEmpty) {
+      parts.add(pqEk);
+    }
+    final h = CryptoPrimitives.sha256Parts(parts);
+    return Uint8List.fromList(Uint8List.sublistView(h, 0, 20));
+  }
+
+  static bool matchesFingerprint20(
+    String expectedFp20Hex,
+    Uint8List x25519Pub32, {
+    Uint8List? pqEk,
+  }) {
+    if (expectedFp20Hex.length != 40 || x25519Pub32.length != 32) return false;
+    final exp = CryptoPrimitives.fromHex(expectedFp20Hex);
+    if (exp.length != 20) return false;
+    final gotWithPq = computeFingerprint20(x25519Pub32, pqEk: pqEk);
+    if (CryptoPrimitives.constantTimeEquals(gotWithPq, exp)) return true;
+    if (pqEk != null && pqEk.isNotEmpty) {
+      final gotPubOnly = computeFingerprint20(x25519Pub32);
+      return CryptoPrimitives.constantTimeEquals(gotPubOnly, exp);
+    }
+    return false;
+  }
+
+  static int _crc16Ccitt(Uint8List data, int len) {
+    var crc = 0xFFFF;
+    for (var i = 0; i < len; i++) {
+      crc ^= (data[i] & 0xFF) << 8;
+      for (var b = 0; b < 8; b++) {
+        crc = (crc & 0x8000) != 0
+            ? ((crc << 1) ^ 0x1021) & 0xFFFF
+            : (crc << 1) & 0xFFFF;
+      }
+    }
+    return crc;
+  }
+
+  /// Encodes a Sotto Short ID v2 (`sotto:xxxx-xxxx-...`):
+  /// 1 byte version (0x02) + 1 byte capability flags + 20 bytes fingerprint + 2 bytes CRC-16.
+  static String encodeV2(
+    Uint8List fingerprint20, {
+    int capabilities = SottoCapFlags.defaultAll,
+  }) {
+    if (fingerprint20.length != 20) {
+      throw ArgumentError('fingerprint20 must be 20 bytes');
+    }
+    final pkt = Uint8List(24);
+    pkt[0] = 0x02;
+    pkt[1] = capabilities & 0xFF;
+    pkt.setRange(2, 22, fingerprint20);
+    final crc = _crc16Ccitt(pkt, 22);
+    pkt[22] = (crc >>> 8) & 0xFF;
+    pkt[23] = crc & 0xFF;
+    final raw = _base32Encode(pkt).toLowerCase();
+    final sb = StringBuffer('sotto:');
+    for (var i = 0; i < raw.length; i += 4) {
+      if (i > 0) sb.write('-');
+      final end = (i + 4 < raw.length) ? i + 4 : raw.length;
+      sb.write(raw.substring(i, end));
+    }
+    return sb.toString();
+  }
+
+  /// Decodes a Sotto Short ID v2 (`sotto:xxxx-xxxx-...`).
+  /// Throws a descriptive [FormatException] when prefix, length, version, or checksum is invalid.
+  static DecodedSottoIdV2 decodeV2(String input) {
+    final s = input.trim();
+    if (!s.toLowerCase().startsWith('sotto:')) {
+      throw const FormatException('Invalid Sotto ID v2: missing "sotto:" prefix.');
+    }
+    final body = s.substring(6).trim();
+    final pkt = _base32Decode(body);
+    if (pkt == null || pkt.length != 24) {
+      throw const FormatException('Invalid Sotto ID v2: malformed Base32 payload or wrong length.');
+    }
+    if (pkt[0] != 0x02) {
+      throw FormatException('Unsupported Sotto ID v2 version byte: 0x${pkt[0].toRadixString(16)}.');
+    }
+    final expectedCrc = _crc16Ccitt(pkt, 22);
+    final gotCrc = ((pkt[22] & 0xFF) << 8) | (pkt[23] & 0xFF);
+    if (expectedCrc != gotCrc) {
+      throw const FormatException(
+        'Invalid Sotto ID v2 checksum — please verify the ID and try again.',
+      );
+    }
+    final fpHex = CryptoPrimitives.toHex(Uint8List.fromList(Uint8List.sublistView(pkt, 2, 22)));
+    return DecodedSottoIdV2(
+      version: pkt[0],
+      capabilities: pkt[1] & 0xFF,
+      fingerprint20Hex: fpHex,
+    );
+  }
+
+  static DecodedSottoIdV2? tryDecodeV2(String input) {
+    try {
+      return decodeV2(input);
+    } catch (_) {
+      return null;
+    }
+  }
 
   static final List<int> _decodeMap = _buildDecodeMap();
 
@@ -417,6 +562,7 @@ class SottoId {
     } else if (low.startsWith('obsidian://')) {
       s = s.substring(11).trim();
     }
+    if (s.toLowerCase().startsWith('sotto:')) return true;
     final su = s.toUpperCase();
     return su.startsWith('SOT-') || su.startsWith('OBS-');
   }
@@ -429,6 +575,17 @@ class SottoId {
       s = s.substring(8).trim();
     } else if (low.startsWith('obsidian://')) {
       s = s.substring(11).trim();
+    }
+    if (s.toLowerCase().startsWith('sotto:')) {
+      final v2 = tryDecodeV2(s);
+      if (v2 == null) return null;
+      return DecodedSottoId(
+        kind: 'v2',
+        host: '',
+        port: defaultPort,
+        capabilities: v2.capabilities,
+        fingerprint20Hex: v2.fingerprint20Hex,
+      );
     }
     final su = s.toUpperCase();
     if (!su.startsWith('SOT-') && !su.startsWith('OBS-')) return null;

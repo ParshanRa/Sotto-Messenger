@@ -1,4 +1,7 @@
+import 'dart:async';
+import 'dart:io';
 import 'package:material_ui/material_ui.dart';
+import '../net/app_updater.dart';
 import 'app_controller.dart';
 import 'screens/call_overlay.dart';
 import 'screens/chat_screen.dart';
@@ -39,11 +42,60 @@ class _SottoAppState extends State<SottoApp> {
   _SideView _sideView = _SideView.chats;
   String? _activePeerId;
   bool _showContactDrawer = false;
+  bool _updateCheckedOnce = false;
+  ReleaseInfo? _pendingUpdateBanner;
 
   @override
   void initState() {
     super.initState();
     widget.ctrl.addListener(_onChanged);
+    _scheduleNonIntrusiveUpdateCheck();
+  }
+
+  void _scheduleNonIntrusiveUpdateCheck() {
+    if (_updateCheckedOnce) return;
+    _updateCheckedOnce = true;
+    // Only check in live runtime (skip during headless unit/widget tests)
+    if (!widget.ctrl.store.hasIdentity || widget.ctrl.isLocked) return;
+    unawaited(() async {
+      await Future<void>.delayed(const Duration(seconds: 4));
+      if (!mounted) return;
+      try {
+        final rel = await AppUpdater.checkForUpdate(
+          dismissedTag: widget.ctrl.store.prefs.dismissedUpdateTag,
+          remindAfterSec: widget.ctrl.store.prefs.remindUpdateAfterSec,
+          manual: false,
+        );
+        if (mounted && rel != null) {
+          setState(() => _pendingUpdateBanner = rel);
+        }
+      } catch (_) {}
+    }());
+  }
+
+  Future<void> _installPendingUpdate(BuildContext ctx) async {
+    final rel = _pendingUpdateBanner;
+    if (rel == null) return;
+    final ctrl = widget.ctrl;
+    setState(() => _pendingUpdateBanner = null);
+    try {
+      final saveDir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}sotto_updates');
+      final verified = await AppUpdater.downloadAndVerify(release: rel, saveDir: saveDir);
+      final msg = await AppUpdater.launchVerifiedInstaller(verified, isFa: ctrl.lang == 'fa');
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } catch (e) {
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(
+          SnackBar(
+            content: Text(
+              ctrl.tr('به‌روزرسانی متوقف شد: $e', 'Update aborted: $e'),
+            ),
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -475,6 +527,85 @@ class _SottoAppState extends State<SottoApp> {
               return Stack(
                 children: [
                   body,
+                  if (_pendingUpdateBanner != null &&
+                      ctrl.store.hasIdentity &&
+                      !ctrl.isLocked)
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: 72,
+                      child: Material(
+                        color: pal.surface,
+                        elevation: 6,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: pal.accent),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                ctrl.tr(
+                                  'نسخهٔ جدید ${_pendingUpdateBanner!.tagName} سوتو آماده است',
+                                  'Sotto ${_pendingUpdateBanner!.tagName} is available',
+                                ),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.text,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                              if (_pendingUpdateBanner!.releaseNotes.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  _pendingUpdateBanner!.releaseNotes,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11.5, color: pal.muted),
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                children: [
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: pal.accent,
+                                      foregroundColor: pal.onAccent,
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    onPressed: () => _installPendingUpdate(innerCtx),
+                                    child: Text(ctrl.tr('دانلود و نصب', 'Download & Install')),
+                                  ),
+                                  TextButton(
+                                    onPressed: () {
+                                      ctrl.store.prefs.remindUpdateAfterSec =
+                                          (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 86400;
+                                      ctrl.store.save();
+                                      setState(() => _pendingUpdateBanner = null);
+                                    },
+                                    child: Text(ctrl.tr('بعداً یادآوری کن', 'Remind Later')),
+                                  ),
+                                  TextButton(
+                                    onPressed: () {
+                                      ctrl.store.prefs.dismissedUpdateTag =
+                                          _pendingUpdateBanner!.tagName;
+                                      ctrl.store.save();
+                                      setState(() => _pendingUpdateBanner = null);
+                                    },
+                                    child: Text(ctrl.tr('رد کردن', 'Skip')),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   if (ctrl.callState.active) CallOverlay(ctrl: ctrl),
                 ],
               );

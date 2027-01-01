@@ -123,6 +123,15 @@ class SottoNativeBridge {
     }
   }
 
+  static Future<bool> installApk(String apkPath) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return (await _ch.invokeMethod<bool>('installApk', {'path': apkPath})) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static PickedMediaFile? _parsePicked(Map<Object?, Object?>? m) {
     if (m == null) return null;
     final bytes = m['bytes'];

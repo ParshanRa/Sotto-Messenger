@@ -14,6 +14,7 @@ import '../data/models.dart';
 import 'blind_relay.dart';
 import 'dht_p2p.dart';
 import 'direct_net.dart';
+import 'parallel_connector.dart';
 
 /// Multi-Path Auto-Failover PeerNode (100% wire-compatible with Android PeerNode.kt & Windows PeerNode.cs):
 /// - Framed TCP server & dialer (4-byte BE len + 1-byte kind + payload)
@@ -41,6 +42,7 @@ class PeerNode {
   final LocalStore store;
   final DhtP2p dht = DhtP2p();
   final BlindRelay relay = BlindRelay();
+  final MessageDeduplicator messageDedup = MessageDeduplicator();
 
   bool _running = false;
   ServerSocket? _serverSock;
@@ -287,6 +289,28 @@ class PeerNode {
       return ('${lastProbe.lanIPv4.first}:$listenPort', 'LAN');
     }
     return ('127.0.0.1:$listenPort', 'Local Only');
+  }
+
+  /// Generates this device's compact Sotto Short ID v2 (`sotto:xxxx-xxxx-...`).
+  /// Contains version (0x02) + capability flags + 20-byte fingerprint + CRC-16.
+  /// Never embeds ML-KEM keys or relay URLs.
+  String generateMyShortIdV2() {
+    final me = store.me;
+    if (me == null) throw StateError('Identity not initialized yet.');
+    var caps = SottoCapFlags.lan | SottoCapFlags.rendezvous;
+    if (store.prefs.dhtEnabled) caps |= SottoCapFlags.dht;
+    if (store.prefs.offlineBluetoothMesh) caps |= SottoCapFlags.bluetooth;
+    if (store.prefs.bridgeHost.trim().isNotEmpty) caps |= SottoCapFlags.bridge;
+    final fp20 = SottoId.computeFingerprint20(me.pubKey, pqEk: me.pqEk);
+    return SottoId.encodeV2(fp20, capabilities: caps);
+  }
+
+  /// Derives the 32-byte X25519 shared secret with [peerPub32] for rotating
+  /// Rendezvous presence tags.
+  Uint8List deriveRendezvousSharedSecret(Uint8List peerPub32) {
+    final me = store.me;
+    if (me == null) throw StateError('Identity not initialized yet.');
+    return X25519.sharedSecret(me.privKey, peerPub32);
   }
 
   String generateOneTimeInviteId() {
@@ -751,6 +775,20 @@ class PeerNode {
     var targetHost = clean;
 
     if (SottoId.looksLike(clean)) {
+      if (clean.toLowerCase().startsWith('sotto:')) {
+        // Explicit v2 checksum validation with clear error message (never crash or mis-connect)
+        final v2 = SottoId.decodeV2(clean);
+        final existing = store.contacts.where((c) {
+          if (c.isSelf) return false;
+          final pub = Pc3Engine.fromHex(c.pubHex);
+          final pq = c.pc4.hasPeerPqEk ? Pc3Engine.fromHex(c.pc4.peerPqEkHex) : null;
+          return SottoId.matchesFingerprint20(v2.fingerprint20Hex, pub, pqEk: pq);
+        }).firstOrNull;
+        if (existing != null) return existing;
+        throw FormatException(
+          'Valid Sotto ID v2 (${v2.fingerprint20Hex.substring(0, 8)}…), awaiting first-contact Rendezvous/LAN discovery.',
+        );
+      }
       final dec = SottoId.tryDecode(clean);
       if (dec == null) {
         throw const FormatException('Invalid invite ID or checksum mismatch.');

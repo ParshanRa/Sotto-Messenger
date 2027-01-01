@@ -309,6 +309,8 @@ class UserPrefs {
   String language; // "fa" | "en"
   bool persistentOfflineBg;
   bool biometricUnlockEnabled;
+  String dismissedUpdateTag;
+  int remindUpdateAfterSec;
 
   UserPrefs({
     this.theme = 'light',
@@ -335,6 +337,8 @@ class UserPrefs {
     this.language = 'en',
     this.persistentOfflineBg = true,
     this.biometricUnlockEnabled = false,
+    this.dismissedUpdateTag = '',
+    this.remindUpdateAfterSec = 0,
   }) : lockAuxHex = lockAuxHex ?? CryptoPrimitives.toHex(CryptoPrimitives.randomBytes(64));
 
   Map<String, dynamic> toJson() => {
@@ -362,6 +366,8 @@ class UserPrefs {
         'lang': language,
         'persistBg': persistentOfflineBg,
         'bioLock': biometricUnlockEnabled,
+        'updDismiss': dismissedUpdateTag,
+        'updRemind': remindUpdateAfterSec,
       };
 
   factory UserPrefs.fromJson(Map<String, dynamic>? p) {
@@ -394,6 +400,8 @@ class UserPrefs {
       language: (p['lang'] as String?) == 'fa' ? 'fa' : 'en',
       persistentOfflineBg: (p['persistBg'] as bool?) ?? true,
       biometricUnlockEnabled: (p['bioLock'] as bool?) ?? false,
+      dismissedUpdateTag: (p['updDismiss'] as String?) ?? '',
+      remindUpdateAfterSec: (p['updRemind'] as num?)?.toInt() ?? 0,
     );
   }
 }
